@@ -94,6 +94,24 @@ class NYSCRSettings(Settings):
 
 
 @dataclass(frozen=True)
+class UNDPSettings(Settings):
+    enabled: bool = False
+    detail_limit: int = 0
+    detail_request_interval: float = 1.0
+    detail_refresh_days: int = 7
+
+    def __post_init__(self):
+        super().__post_init__()
+        if type(self.detail_limit) is not int or not 0 <= self.detail_limit <= 50:
+            raise ValueError('UNDP detail_limit must be between 0 and 50')
+        if type(self.detail_refresh_days) is not int or not 1 <= self.detail_refresh_days <= 365:
+            raise ValueError('UNDP detail_refresh_days must be between 1 and 365')
+        import math
+        if not math.isfinite(self.detail_request_interval) or not 0 <= self.detail_request_interval <= 60:
+            raise ValueError('UNDP detail_request_interval must be finite and between 0 and 60 seconds')
+
+
+@dataclass(frozen=True)
 class SAMSettings(Settings):
     max_requests: int = 10
     ptypes: tuple[str, ...] = ()
@@ -126,10 +144,12 @@ def load_settings(path: str | None = None, *, source: str = 'nyc') -> Settings:
     options = dict(data.get(source, {}))
     if source == 'world_bank':
         options.setdefault('enabled', False)
+    if source == 'undp':
+        options.setdefault('enabled', False)
     from procurement_guru.connectors.registry import SOCRATA_DATASETS
     if source in SOCRATA_DATASETS:
         options.setdefault('enabled', SOCRATA_DATASETS[source].enabled_by_default)
-    cls = SAMSettings if source == 'sam' else NYSCRSettings if source == 'nyscr' else PASSPortSettings if source == 'passport' else Settings
+    cls = SAMSettings if source == 'sam' else NYSCRSettings if source == 'nyscr' else PASSPortSettings if source == 'passport' else UNDPSettings if source == 'undp' else Settings
     return cls(db=os.environ.get('PROCUREMENT_GURU_DB') or
                     data.get('database', {}).get('path', Settings.db),
                     profile=os.environ.get('PROCUREMENT_GURU_PROFILE') or data.get('assessment', {}).get('profile'),

@@ -54,6 +54,8 @@ def parser() -> argparse.ArgumentParser:
     command.add_argument('--limit', type=positive)
     command.add_argument('--days', type=positive)
     command.add_argument('--page-size', type=positive)
+    command.add_argument('--detail-limit', type=int, help='UNDP: bounded authorized detail-page retrieval')
+    command.add_argument('--detail-interval', type=float, help='UNDP: seconds between authorized detail requests')
     command.add_argument('--dry-run', action='store_true', help='Retrieve and validate without writing a database')
     command = commands.add_parser('list', help='List notices (status is not an eligibility decision)')
     command.add_argument('--limit', type=positive, default=20)
@@ -178,6 +180,8 @@ def main(argv=None) -> int:
     try:
         ingest_source = ('sam' if args.sam_fixture else args.source or 'nyc') if args.command == 'ingest' else 'nyc'
         settings = load_settings(args.config, source=ingest_source)
+        if args.profile:
+            settings = replace(settings, profile=args.profile)
         if args.db:
             settings = replace(settings, db=args.db)
         if args.command == 'web':
@@ -205,8 +209,16 @@ def main(argv=None) -> int:
                 raise ValueError('--eml requires --source nyscr')
             if ingest_source == 'nyscr' and (args.days is not None or args.page_size is not None):
                 raise ValueError('NYSCR local email imports use --limit; --days and --page-size do not apply')
-            overrides = {key: getattr(args, key) for key in ('days', 'limit', 'page_size')
+            if ingest_source == 'undp' and args.page_size is not None:
+                raise ValueError('UNDP downloads one listing; --page-size does not apply')
+            overrides = {key: getattr(args, key) for key in ('days', 'limit', 'page_size', 'detail_limit')
                          if getattr(args, key) is not None}
+            if args.detail_interval is not None:
+                overrides['detail_request_interval'] = args.detail_interval
+            if args.detail_limit is not None and ingest_source != 'undp':
+                raise ValueError('--detail-limit requires --source undp')
+            if args.detail_interval is not None and ingest_source != 'undp':
+                raise ValueError('--detail-interval requires --source undp')
             settings = replace(settings, **overrides)
             federal_flags = args.targeted or args.broad or any(getattr(args, k) for k in ('ptype', 'naics', 'psc', 'state', 'zip'))
             if federal_flags and ingest_source != 'sam':

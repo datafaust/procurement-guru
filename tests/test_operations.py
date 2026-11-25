@@ -347,3 +347,41 @@ def test_sam_failed_search_is_counted_without_retry(monkeypatch):
         result=ingest(db,connector)
     assert result['status']=='failed' and connector.metadata['search_attempts']==1
     assert len(calls)==1 and 'test-key' not in json.dumps(connector.metadata)
+
+
+def test_undp_configured_detail_refresh(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from pathlib import Path
+    from procurement_guru import operations
+    from procurement_guru.connectors.undp import UNDPConnector
+    fixture = Path(__file__).parent / 'fixtures'
+    listing = (fixture / 'undp_sample.html').read_bytes().replace(b'RFP - Data &amp; Results Systems Specialist', b'RFP Python developer')
+    detail = (fixture / 'undp_detail.html').read_bytes()
+    calls = []
+    def factory(name, settings):
+        assert name == 'undp' and settings.detail_limit == 1
+        def reader(url, settings):
+            calls.append(url)
+            return detail, {}
+        return UNDPConnector(settings, reader=lambda *_: (listing, {}), detail_reader=reader,
+                             now=datetime(2026, 11, 25, 17, tzinfo=timezone.utc))
+    monkeypatch.setattr(operations, 'create_connector', factory)
+    config = tmp_path / 'config.toml'
+    config.write_text('[undp]\nenabled=true\ndetail_limit=1\ndetail_request_interval=0\n')
+    path = tmp_path / 'browser.sqlite3'
+    with Database(str(path)):
+        pass
+    app = create_app(Settings(db=str(path)), config_path=str(config))
+    app.testing = True
+    assert post(app, kind='refresh', source='undp').status_code == 303
+    result = wait(app)['results']['sources']['undp']
+    assert result['metadata']['detail_enriched'] == 1
+    with Database(str(path)) as db:
+        row = next(r for r in db.all() if r['description'])
+        assert db.assessment(row['id'])['technical_score'] > 0
+        db.save_review(row['id'], 'reviewing', 'browser note', 'read scope')
+    assert post(app, kind='refresh', source='undp').status_code == 303
+    result = wait(app)['results']['sources']['undp']
+    assert result['metadata']['detail_cached'] == 1 and len(calls) == 1
+    with Database(str(path)) as db:
+        assert db.get(row['id'])['notes'] == 'browser note'

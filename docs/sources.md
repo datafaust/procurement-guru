@@ -614,3 +614,76 @@ notices behind awards. Disappearance is not closure. No new cross-source merge
 heuristic, document fetching, translation, eligibility inference or price extraction
 was added. Budgets remain not stated unless separately verified. US-based firms,
 remote work and individual-consultant eligibility are never inferred from Bank funding.
+
+## UNDP procurement notices
+
+Validated **2026-11-25** under an explicit user-granted authorization for
+listing-only HTML collection. Source key: `undp`; disabled by default for browser
+refresh. [Portal](https://procurement-notices.undp.org/) listing rows are read with
+the standard library HTML parser. No API or RSS is assumed. Listing links are
+validated against `view_negotiation.cfm?nego_id=` and `view_notice.cfm?notice_id=`
+only. Milestone 7.4 adds optional bounded detail reads (disabled by default); no
+documents or attachments are fetched.
+
+- Rows expose title, procurement reference, office/country, procurement method,
+  deadline and publication date. The legacy notice and negotiation ID spaces are
+  independent; `notice_id` rows are stored as `notice:<id>` to avoid collisions.
+- `nego_id` detail URLs are the identity links. Missing descriptions and
+  unverified international/US-based/remote eligibility are flagged in warnings.
+- Deadlines labeled `(New York time)` keep that zone; unlabeled times are
+  unknown-zone dates; date-only values stay date-precision.
+- Publication window and cap can omit older open notices and amendments; an empty
+  or changed listing fails visibly rather than asserting no opportunities.
+- Snapshot coverage does not establish complete historical coverage or current
+  eligibility; individual-versus-firm consulting conditions need manual review.
+
+### Selective detail enrichment — Milestone 7.4
+
+Access checked **2026-11-25**: a public negotiation detail returned HTTP 200;
+`robots.txt` returned HTTP 200 with `User-Agent: *` / `Disallow: /`.
+[UNDP copyright and terms](https://www.undp.org/copyright-terms-use) describe
+non-commercial automated access, technical restrictions and limits on reuse.
+After these restrictions were reported, the project owner explicitly confirmed
+authorization to continue bounded detail retrieval on **2026-11-25**. Validation
+resumed within the ten-page total cap; this does not establish unrestricted access
+or redistribution rights. Details remain opt-in.
+
+Implementation: `[undp].detail_limit = 0` defaults off (range 0–50);
+`detail_request_interval = 1` seconds between attempts (0–60);
+`detail_refresh_days = 7` (1–365). Existing HIGH/MODERATE relevance and sparse
+scope/metadata investigation signals select open notices, highest technical score
+first then stable ID. Closed, unknown-status and routine low-signal listings are
+not fetched. Candidate cap is applied after cache skips. No scoring rules changed.
+
+Only `postContent` sections headed Introduction or Description are accepted;
+navigation, metadata, generic portal onboarding and Documents blocks are excluded.
+Missing/short scope fails per notice, retaining listing data and any prior detail.
+Legacy Description support is fixture-tested, not live-validated. No linked portal,
+document, attachment or login traversal. Existing bounded transport handles timeout,
+retry/backoff; 403/429 are not retried by that transport.
+
+Successful scope is stored in existing source payloads with URL, UTC retrieval time,
+parser version and transport hash/headers. Seven-day reuse avoids repeated detail
+requests; changed procurement reference/URL forces reconsideration. Listing refreshes
+preserve detail provenance and descriptions while updating listing metadata; reviewer
+state/notes/actions remain independent. Failed attempts are recorded by ID/type in
+run metadata and can retry next run. Changed scope is reassessed by the existing
+assessment infrastructure; eligibility remains manual. Dry-runs do not persist cache.
+
+Authorized live validation used one fresh listing (503 snapshot rows, 471 in-window)
+and nine additional detail pages, capped at ten total including the earlier As-Salt
+inspection. All nine HTTP reads succeeded. Inspection of five representatives led
+to removal of embedded portal submission/registration footers; final extraction was
+replayed offline using those same downloads: **8 enriched/reassessed, 1 sparse
+failure**, listing import successful. The sparse notice `51791` contains only brief
+assignment metadata once unrelated instructions are excluded. Same-cohort repeat:
+8 cache hits, zero detail requests. Listing-only replay: 471 unchanged, enriched
+scope/provenance and reviewer decisions preserved. A controlled expired-detail
+failure also preserved old scope without failing listing ingestion.
+
+Technical score changes included **35 → 100** (Lao MEL consultant), **70 → 100**
+(Zimbabwe health ingestion/FHIR) and **35 → 18** (risk-platform subscription).
+All remain manual eligibility review. Earlier As-Salt platform `52066` scored
+0 → 0 and would not be automatically selected: a keyword-coverage limitation.
+No scoring changes were made. Full suite: **454 passed**. See
+[milestone-7.4.md](milestone-7.4.md) for five inspected records and validation scope.

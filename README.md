@@ -986,3 +986,76 @@ vocabulary. Custom profiles need these terms merged manually; reassess after cha
 profiles. Scoring arithmetic is unchanged. Operational data was not modified during
 validation. See [validation and lead review](docs/milestone-7.2.md) and
 [source details](docs/sources.md#world-bank-procurement-notices).
+
+## Milestones 7.3–7.4: UNDP procurement notices
+
+`undp` collects the [official procurement notices listing](https://procurement-notices.undp.org/)
+under a granted listing-only authorization: one bounded HTTP request per run,
+standard-library HTML parsing. Detail retrieval defaults to disabled; documents
+and attachments are never fetched. Listing links are validated. No API key, schema change or new dependency.
+Browser refresh is opt-in: add `[undp]` with `enabled = true`, `days = 30` and
+`limit = 100` to your TOML configuration and launch with `--config` as usual.
+
+Try it in a separate database first:
+
+```bash
+procurement-guru --db /tmp/qtb-undp.sqlite3 ingest --source undp --days 30 --limit 50
+procurement-guru --db /tmp/qtb-undp.sqlite3 assess --source undp
+procurement-guru --db /tmp/qtb-undp.sqlite3 report --source undp --output-dir /tmp/qtb-undp-reports
+```
+
+`--days` bounds the inclusive publication window (undated rows stay for review);
+`--limit` caps records. Rows keep title, procurement reference, office/country,
+method, deadline and publication date; individual and corporate consulting notices
+are retained with explicit warnings for missing descriptions and unverified
+international/US-based/remote eligibility. Deadlines labeled `(New York time)` keep
+that zone; unlabeled times stay unknown-zone dates. Legacy `notice_id` rows are
+namespaced as `notice:<id>` to avoid ID collisions. An empty or changed listing
+fails visibly instead of reporting zero opportunities. Publication windows and caps
+can omit older open notices and amendments; status and eligibility always require
+manual review. See [docs/milestone-7.3.md](docs/milestone-7.3.md) and
+[source details](docs/sources.md#undp-procurement-notices).
+
+Selective detail enrichment (Stage 2 / Milestone 7.4) reuses existing relevance and
+sparse-evidence investigation signals, fetching only promising **open** notices.
+It extracts Introduction/Description content, retaining listing identifiers and
+metadata. Successful details carry URL, retrieval time and transport provenance in
+the source payload. Listing-only refreshes and failed detail refreshes preserve
+saved descriptions and human reviews; changed scope triggers existing reassessment.
+
+**Access conditions:** the 2026-11-25 check returned HTTP 200 for `robots.txt` with
+`Disallow: /`. [UNDP terms](https://www.undp.org/copyright-terms-use) describe
+non-commercial automated access and restrict reuse. The project owner explicitly
+confirmed authorization to continue bounded detail retrieval after reviewing these
+restrictions. Details still default off; use only within that authorization. No
+attachments, login, browser automation or access-control bypass is implemented.
+
+When authorized, configure the existing `[undp]` section (browser Refresh and Assess
+uses the same settings without UI changes):
+
+```toml
+[undp]
+enabled = true
+days = 30
+limit = 100
+detail_limit = 0             # Set 1–50 only within authorized access conditions.
+detail_request_interval = 1  # Delay between attempts, including failures; 0–60 seconds.
+detail_refresh_days = 7      # Successful-detail cache age; 1–365 days.
+```
+
+CLI overrides are `ingest --source undp --detail-limit N --detail-interval SECONDS`;
+`--detail-limit 0` explicitly disables retrieval. Use a temporary `--db` first.
+Dry-run can retrieve configured details but writes neither records nor cache.
+Failed requests count toward the cap; failures and cache hits appear in source-run
+metadata. Individual failures leave listing ingestion successful. Failed details
+can be retried on the next run; successful details refresh after the configured age
+or a changed reference/URL. Publication caps still limit candidates; sparse,
+unknown-status notices stay for manual investigation. See
+[Milestone 7.4 validation and limitations](docs/milestone-7.4.md).
+
+Detail reads make one HTTP attempt per selected notice, with no internal retries;
+all redirects are refused before following them. Listing transport is unchanged.
+Parser-version changes invalidate detail caches. Retrieval/cache provenance stays
+stored but is excluded from UNDP substantive assessment fingerprints; scope and
+listing changes still invalidate eligibility reviews. Existing UNDP reviews made
+with the previous fingerprint format require a one-time manual revalidation.

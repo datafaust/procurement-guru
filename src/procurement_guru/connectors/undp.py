@@ -73,9 +73,18 @@ class DetailParser(HTMLParser):
             lines = [clean(line) for line in block.splitlines() if clean(line)]
             if not lines or not re.fullmatch(r'(Introduction|Description)\s*:?', lines[0], re.I):
                 continue
-            sections.extend(line for line in lines[1:] if not re.match(
+            lines = [line for line in lines[1:] if not re.match(
                 r'(This specific tender is managed via|If you already have a supplier profile|'
-                r'If you are new to the portal)', line, re.I))
+                r'If you are new to the portal)', line, re.I)]
+            # Observed portal footer follows scope, sometimes in the same paragraph.
+            # Keep procurement requirements before it; never turn footer into evidence.
+            scope = re.split(
+                r'\b(?:Please indicate whether you intend to submit a bid|'
+                r'Should you be interested, please submit a bid|'
+                r'Interested suppliers must submit their offer directly in the system|'
+                r'Proposal should be submitted directly in the portal)',
+                ' '.join(lines), maxsplit=1, flags=re.I)[0]
+            sections.append(scope)
         return clean(' '.join(sections))[:self.MAX_CHARS]
 
 
@@ -274,7 +283,7 @@ class UNDPConnector:
                 continue
             record.update(description=description, detail_enriched=True,
                 detail_metadata={**metadata, 'url': record['detail_url'],
-                                 'retrieved_at': now.isoformat(), 'reference': record.get('reference'), 'parser_version': 1})
+                                 'retrieved_at': now.isoformat(), 'reference': record.get('reference'), 'parser_version': 2})
             self.metadata['detail_enriched'] += 1
 
     def records(self):

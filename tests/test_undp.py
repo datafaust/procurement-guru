@@ -160,7 +160,7 @@ def detail_connector(*, payload=PROMISING, fail=None, **options):
 def test_parse_detail_scope_only():
     text = parse_detail(DETAIL_HTML)
     assert 'Python data pipeline' in text and 'onsite coordination' in text
-    for excluded in ('Menu', 'Global', 'registration', 'Unrelated', 'arbitrary', 'RAG', 'new to the portal'):
+    for excluded in ('Menu', 'Global', 'registration', 'Unrelated', 'arbitrary', 'RAG', 'new to the portal', 'draft response', 'forgotten password'):
         assert excluded not in text
     assert parse_detail(DETAIL_HTML.replace(b'Introduction', b'Description')) == text
     with pytest.raises(ConnectorError):
@@ -277,3 +277,16 @@ def test_detail_config_and_cli(tmp_path, caplog):
     assert (settings.detail_limit, settings.detail_request_interval, settings.detail_refresh_days) == (2, 2.5, 3)
     assert main(['--db', ':memory:', 'ingest', '--source', 'nyc', '--detail-limit', '1']) == 1
     assert '--detail-limit requires --source undp' in caplog.text
+
+
+@pytest.mark.parametrize('marker', [
+    'Please indicate whether you intend to submit a bid',
+    'Should you be interested, please submit a bid',
+    'Interested suppliers must submit their offer directly in the system',
+    'Proposal should be submitted directly in the portal',
+])
+def test_detail_portal_footer_in_same_paragraph(marker):
+    scope = ('Develop Python data pipelines and SQL analytics. ' * 6).strip()
+    html = ('<div class="postContent"><h2>Introduction</h2><p>' + scope +
+            ' ' + marker + '. Use the forgotten password feature.</p></div>')
+    assert parse_detail(html.encode()) == scope

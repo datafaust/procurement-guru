@@ -1023,12 +1023,12 @@ metadata. Successful details carry URL, retrieval time and transport provenance 
 the source payload. Listing-only refreshes and failed detail refreshes preserve
 saved descriptions and human reviews; changed scope triggers existing reassessment.
 
-**Access limitation:** the 2026-11-25 check returned HTTP 200 for `robots.txt` with
+**Access conditions:** the 2026-11-25 check returned HTTP 200 for `robots.txt` with
 `Disallow: /`. [UNDP terms](https://www.undp.org/copyright-terms-use) describe
-non-commercial automated access and restrict reuse. Existing listing authorization
-does not itself establish detail permission. Keep `detail_limit = 0` unless your
-authorization covers automated detail access and these restrictions. No attachments,
-login, browser automation or access-control bypass is implemented.
+non-commercial automated access and restrict reuse. The project owner explicitly
+confirmed authorization to continue bounded detail retrieval after reviewing these
+restrictions. Details still default off; use only within that authorization. No
+attachments, login, browser automation or access-control bypass is implemented.
 
 When authorized, configure the existing `[undp]` section (browser Refresh and Assess
 uses the same settings without UI changes):

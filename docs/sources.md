@@ -643,9 +643,10 @@ Access checked **2026-11-25**: a public negotiation detail returned HTTP 200;
 `robots.txt` returned HTTP 200 with `User-Agent: *` / `Disallow: /`.
 [UNDP copyright and terms](https://www.undp.org/copyright-terms-use) describe
 non-commercial automated access, technical restrictions and limits on reuse.
-The earlier project authorization covered listings only. Further automated detail
-validation stopped pending authorization covering these restrictions; HTTP 200
-is not permission. Do not redistribute raw notices or infer commercial reuse rights.
+After these restrictions were reported, the project owner explicitly confirmed
+authorization to continue bounded detail retrieval on **2026-11-25**. Validation
+resumed within the ten-page total cap; this does not establish unrestricted access
+or redistribution rights. Details remain opt-in.
 
 Implementation: `[undp].detail_limit = 0` defaults off (range 0–50);
 `detail_request_interval = 1` seconds between attempts (0–60);
@@ -669,11 +670,20 @@ state/notes/actions remain independent. Failed attempts are recorded by ID/type 
 run metadata and can retry next run. Changed scope is reassessed by the existing
 assessment infrastructure; eligibility remains manual. Dry-runs do not persist cache.
 
-One retrieved negotiation page was inspected offline in a disposable temporary
-SQLite database: `52066` / `UNDP-HQ-02420` (As-Salt digital platform). Extracted scope
-was 2,986 characters; technical score **0 → 0** under the unchanged profile. Its
-listing has a routine investigation signal and would not be automatically selected.
-This exposes a keyword-coverage limitation; no scoring changes were made. Saved
-scope and reviewer notes survived a listing-only refresh. Additional live detail
-pages were not requested after the robots restriction was discovered. See
-[milestone-7.4.md](milestone-7.4.md) for full validation scope.
+Authorized live validation used one fresh listing (503 snapshot rows, 471 in-window)
+and nine additional detail pages, capped at ten total including the earlier As-Salt
+inspection. All nine HTTP reads succeeded. Inspection of five representatives led
+to removal of embedded portal submission/registration footers; final extraction was
+replayed offline using those same downloads: **8 enriched/reassessed, 1 sparse
+failure**, listing import successful. The sparse notice `51791` contains only brief
+assignment metadata once unrelated instructions are excluded. Same-cohort repeat:
+8 cache hits, zero detail requests. Listing-only replay: 471 unchanged, enriched
+scope/provenance and reviewer decisions preserved. A controlled expired-detail
+failure also preserved old scope without failing listing ingestion.
+
+Technical score changes included **35 → 100** (Lao MEL consultant), **70 → 100**
+(Zimbabwe health ingestion/FHIR) and **35 → 18** (risk-platform subscription).
+All remain manual eligibility review. Earlier As-Salt platform `52066` scored
+0 → 0 and would not be automatically selected: a keyword-coverage limitation.
+No scoring changes were made. Full suite: **454 passed**. See
+[milestone-7.4.md](milestone-7.4.md) for five inspected records and validation scope.

@@ -1,0 +1,1 @@
+{% extends 'base.html' %}{% block title %}Request could not be completed{% endblock %}{% block content %}<section class="panel"><p class="eyebrow">ERROR {{ code }}</p><h1>Request could not be completed</h1><p>{{ message }}</p><p><a href="{{ url_for('opportunities') }}">Return to opportunities</a> · Reload the detail page before retrying a saved review.</p></section>{% endblock %}

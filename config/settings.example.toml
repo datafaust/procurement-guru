@@ -1,0 +1,65 @@
+# Copy outside version control if adding private local settings.
+[database]
+path = "data/procurement.sqlite3"
+
+[nyc]
+enabled = true  # Browser refresh; CLI explicit ingestion remains available.
+days = 30
+limit = 100
+page_size = 100
+timeout = 30.0
+retries = 2
+request_interval = 0.25
+
+[assessment]
+# Omit profile to use the packaged QTB baseline; copy it for local customization.
+# profile = "data/profile.toml"
+report_dir = "data/reports"
+
+[sam]
+enabled = true
+days = 14
+limit = 100
+page_size = 100
+timeout = 30.0
+retries = 2
+request_interval = 1.0
+max_requests = 10  # CLI search pages. Browser default caps this at 2, with no retries.
+ptypes = []        # Broad by default. Example: ["o", "k", "r", "p"]
+naics = []         # Example: ["541511", "541512"] (union)
+psc = []           # Example: ["DA01", "R617"] (union, intersected with NAICS)
+# state = "NY"    # Place of performance, not issuing-office location
+# zip = "10001"
+# Credentials are accepted only through SAM_API_KEY, never TOML.
+
+# Secondary markets are opt-in for browser Refresh and Assess.
+# Explicit CLI ingestion works regardless of enabled.
+[delaware]
+enabled = false
+days = 30             # Publication lookback; use 365 to include older open bids.
+limit = 100
+page_size = 100
+
+[montgomery]
+enabled = false
+days = 30             # Issuance lookback includes closed notices.
+limit = 100
+page_size = 100
+
+[nyscr]
+enabled = false
+# Save user-received alerts here manually. No mailbox credentials or website access.
+# inbox_dir = "data/inbox/nyscr"
+limit = 100  # Notices per run; inbox must contain at most 200 .eml files, 2 MiB each.
+
+[passport]
+enabled = false # Enable explicitly for browser Refresh and Assess; no vendor login required.
+days = 30
+limit = 100
+# bulk_file = "data/inbox/passport/rfxData.js" # Optional manual snapshot, never an arbitrary browser path.
+
+[world_bank]
+enabled = false # Opt in to international notices for browser Refresh and Assess.
+days = 30       # Inclusive UTC publication-date window; not a deadline filter.
+limit = 100
+page_size = 100  # Connector caps each API page at 100; no API key required.

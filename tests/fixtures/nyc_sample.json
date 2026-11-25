@@ -1,0 +1,5 @@
+[
+  {"request_id":"990001","section_name":"Procurement","start_date":"2026-11-20T00:00:00.000","end_date":"2026-11-21T00:00:00.000","agency_name":"SYNTHETIC AGENCY","short_title":"Synthetic dashboard services","pin":"SYN-01","type_of_notice_description":"Solicitation","selection_method_description":"Request for Proposals","due_date":"2099-12-01T14:00:00.000","additional_description_1":"<p>Synthetic SQL reporting work.</p>","document_links":{"url":"https://example.org/synthetic-notice"}},
+  {"request_id":"990002","section_name":"Procurement","short_title":"Synthetic award","type_of_notice_description":"Award","selection_method_description":"Competitive Sealed Proposals"},
+  {"request_id":"990003","section_name":"Procurement","short_title":"Synthetic missing deadline","type_of_notice_description":"Solicitation","selection_method_description":"Competitive Sealed Bids"}
+]

@@ -1,0 +1,7 @@
+{% extends 'base.html' %}{% block title %}Reports{% endblock %}{% block content %}
+<h1>Shortlist reports</h1><section class="panel"><form method="post" action="{{ url_for('operation_history') }}" class="filter-grid"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="kind" value="report">
+<label>Source<select name="source"><option value="all">Combined</option>{% for name in live_sources %}<option>{{ name }}</option>{% endfor %}</select></label>
+<label>Maximum entries per section<input name="report_limit" type="number" min="1" max="100" value="10" required></label><button>Generate Markdown report</button></form>
+<p>Reports reuse current assessments. Assess new/stale records first. Same-day reports for the same source replace the previous file. View as plain text or download Markdown.</p></section>
+{% for job in jobs if job.results.get('report') %}<p>{{ job.ended_at }} · {{ job.status }} · <a href="{{ url_for('report_file', filename=job.results.report) }}">{{ job.results.report }}</a> · <a href="{{ url_for('report_file', filename=job.results.report, download=1) }}">Download</a></p>{% endfor %}
+{% endblock %}

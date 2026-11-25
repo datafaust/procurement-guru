@@ -1,0 +1,40 @@
+[
+  {
+    "number": "SYN-MD-01",
+    "description": "Synthetic Python SQL data engineering API integration",
+    "department": "Synthetic Procurement",
+    "type": "RFP",
+    "status": "Active",
+    "issuancedate": "2026-11-20T00:00:00.000",
+    "closingdate": "2099-01-04T00:00:00.000",
+    "lsbrpindicator": "Y"
+  },
+  {
+    "number": "SYN-MD-02",
+    "description": "Synthetic SQL closed solicitation",
+    "type": "IFB",
+    "status": "Closed",
+    "closingdate": "2099-01-04T00:00:00.000"
+  },
+  {
+    "number": "SYN-MD-03",
+    "description": "Synthetic SQL postponed solicitation",
+    "type": "RFP",
+    "status": "Active",
+    "cancelledpostponed": "Cancelled or Indefinitely Postponed",
+    "closingdate": "2099-01-04T00:00:00.000"
+  },
+  {
+    "number": "SYN-MD-04",
+    "description": "Synthetic reporting expression of interest",
+    "type": "REOI",
+    "status": "Active"
+  },
+  {
+    "number": "SYN-MD-05",
+    "description": "Synthetic informal dashboard",
+    "type": "Informal",
+    "status": "Active",
+    "closingdate": "2099-01-04T00:00:00.000"
+  }
+]

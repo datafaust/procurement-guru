@@ -1,0 +1,17 @@
+{% macro badge(value) %}<span class="badge {% if value in ['stale','REQUIRES MANUAL REVIEW','unknown','partial'] %}caution{% elif value in ['CONFIRMED DISQUALIFICATION','closed','failed','skip'] %}danger{% elif value in ['current','shortlisted','pursue','success'] %}positive{% endif %}">{{ value if value is not none else 'unavailable' }}</span>{% endmacro %}
+{% macro source_link(value) %}{% set link = value|notice_link %}{% if link %}<a href="{{ link }}" target="_blank" rel="noopener noreferrer">Official notice ↗</a>{% else %}<span class="muted">Source link not stated or unsafe</span>{% endif %}{% endmacro %}
+{% macro pagination(previous, following, page, pages=none) %}
+<nav class="pagination" aria-label="Pagination">{% if previous %}<a class="button secondary" href="{{ previous }}">← Previous</a>{% endif %}
+<span>Page {{ page }}{% if pages %} of {{ pages }}{% endif %}</span>{% if following %}<a class="button secondary" href="{{ following }}">Next →</a>{% endif %}</nav>
+{% endmacro %}
+{% macro opportunity_table(rows, return_query='', is_shortlist=false) %}
+<div class="table-wrap"><table><thead><tr><th>Technical relevance</th><th>Opportunity / agency</th><th>Source / type</th><th>Published</th><th>Response deadline</th><th>Eligibility</th><th>Human review</th><th>Assessment</th></tr></thead>
+<tbody>{% for row in rows %}<tr>
+<td><strong class="score">{{ row.score if row.score is not none else '—' }}</strong>{% if row.score is not none %}<span class="muted"> /100</span>{% endif %}<small>{{ row.relevance or 'Current score unavailable' }}</small>{% if row.evidence %}<small>Scope: {{ row.evidence }} · {{ row.investigation }}</small>{% endif %}</td>
+<td class="title-cell"><a href="{{ url_for('opportunity', row_id=row.id) }}?{{ return_query }}{% if is_shortlist %}&amp;from=shortlist{% endif %}">{{ row.title }}</a><small>{{ row.agency or 'Agency not stated' }}</small>
+{% if is_shortlist %}<p class="notes">{{ row.notes or 'No reviewer notes' }}</p><small>Next: {{ row.next_action or 'not stated' }}</small>{{ source_link(row.notice_url) }}{% endif %}</td>
+<td>{{ badge(row.source) }}<small>{{ row.classification }}</small><small>{{ row.actionability }} · {{ row.status }}</small></td>
+<td>{{ row.published_at or 'not stated' }}</td><td>{{ row.due_at or 'not stated' }}<small>{{ row.due_precision }} · {{ row.source_timezone }}</small></td>
+<td>{{ badge(row.eligibility) if row.eligibility else 'Unavailable — assess / refresh' }}</td><td>{{ badge(row.review_state) }}</td><td>{{ badge(row.freshness) }}</td>
+</tr>{% else %}<tr><td colspan="8" class="empty">No opportunities match these filters. Try broadening the search or resetting filters.</td></tr>{% endfor %}</tbody></table></div>
+{% endmacro %}

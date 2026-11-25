@@ -1,0 +1,13 @@
+<form method="post" action="{{ url_for('operation_history') }}" class="filter-grid">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="source" value="{{ source_name }}">
+{% for name in live_sources %}{% if source_name in [name,'all'] %}
+{% if name == 'passport' %}<p>PASSPort reads one public bulk file (or configured local file), then applies the release-date lookback and record cap. Undated notices are retained for review. No vendor login.</p>{% endif %}{% if name == 'nyscr' %}<p>NYSCR rereads the configured local .eml inbox. No portal or mailbox refresh; dates are not filtered. Live email layout remains unverified.</p>{% else %}<label>{{ name }} publication lookback (days)<input name="{{ name }}_days" type="number" min="1" max="365" value="{{ operation_defaults[name].days }}" required></label>{% endif %}
+<label>{{ name }} maximum records<input name="{{ name }}_limit" type="number" min="1" max="1000" value="{{ operation_defaults[name].limit }}" required></label>
+{% if name == 'sam' %}<label>SAM maximum API search attempts<input name="sam_max_requests" type="number" min="1" max="10" value="{{ operation_defaults.sam.max_requests }}" required></label>
+<label>SAM discovery<select name="discovery"><option value="targeted">Targeted — profile codes</option><option value="configured">Configured filters</option><option value="broad">Broader — clear filters</option></select></label>{% endif %}
+{% endif %}{% endfor %}
+{% if source_name == 'all' %}<button name="kind" value="refresh">Refresh and Assess</button>{% else %}
+<label>Dry run<select name="dry_run"><option value="">No — persist records</option><option value="on">Yes — validate only{% if source_name not in ['nyscr','passport'] %} (uses API quota){% endif %}</option></select></label>
+<button name="kind" value="ingest">Run {{ source_name }} ingestion</button><button name="kind" value="refresh">Ingest and Assess</button><p>Choose No dry run for Ingest and Assess.</p>{% endif %}
+</form>
+<p class="muted">Publication windows end today (Socrata source local calendar; SAM UTC). Caps can omit notices. Record counts differ from API request counts; targeted code combinations may require multiple requests. SAM browser requests have no retries; a rate limit stops retrieval. Remaining account quota is unknown.</p>

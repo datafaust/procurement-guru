@@ -1,0 +1,40 @@
+From: synthetic@example.invalid
+To: fixture@example.invalid
+Date: Wed, 25 Nov 2026 09:00:00 -0500
+Subject: SYNTHETIC NYSCR parser contract, not a real notification
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+CR#: 9000001
+Title: Synthetic Python SQL dashboard RFP
+Agency: Synthetic NY Agency
+Category: Information Technology
+Contract #: DEMO-1
+Description: Python backend development, SQL analytics and ETL data engineering with API integration.
+Eligibility requirements: Insurance required; verify proposal timing. MWBE goals are not a set-aside finding.
+Issue date: 11/25/2026
+Due date: 01/10/2099
+Procurement type: RFP
+Ad type: General
+Status: Open
+URL: https://www.nyscr.ny.gov/Ads/Details?id=9000001
+
+CR#: 9000002
+Title: Synthetic enterprise analytics RFQ
+Agency: Synthetic NY Authority
+Category: Information Technology
+Description: Enterprise-wide data engineering and Python analytics; large-scale staff augmentation required.
+Issue date: 11/25/2026
+Ad end date: 12/31/2099
+Procurement type: RFQ
+Ad type: Notice of sole/single source or procurement exempt from advertising
+URL: https://www.nyscr.ny.gov/Ads/Details?id=9000002
+
+CR#: 9000003
+Title: Notice of Award - Synthetic SQL reporting RFP
+Agency: Synthetic NY University
+Description: SQL reporting dashboard and ETL.
+Issue date: 11/25/2026
+Due date: 01/10/2099
+Status: Awarded
+URL: https://www.nyscr.ny.gov/Ads/Details?id=9000003

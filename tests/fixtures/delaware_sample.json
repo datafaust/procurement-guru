@@ -1,0 +1,25 @@
+[
+  {
+    "contractnumber": "SYN-DE-01",
+    "contracttitle": "Synthetic Python SQL data engineering API integration",
+    "agencycode": "SYN",
+    "opendate": "2026-11-20T00:00:00.000",
+    "deadlinedate": "2099-01-04T00:00:00.000",
+    "bidurl": {
+      "url": "https://example.org/delaware-synthetic"
+    },
+    "unspsc": "4323",
+    "count": "1"
+  },
+  {
+    "contractnumber": "SYN-DE-02",
+    "contracttitle": "Synthetic reporting dashboard",
+    "opendate": "2026-11-21T00:00:00.000"
+  },
+  {
+    "contractnumber": "SYN-DE-03",
+    "contracttitle": "Synthetic expired software notice",
+    "opendate": "2026-11-01T00:00:00.000",
+    "deadlinedate": "2020-01-01T00:00:00.000"
+  }
+]

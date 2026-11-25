@@ -1,0 +1,14 @@
+{% extends 'base.html' %}{% from 'macros.html' import badge, pagination %}
+{% block title %}Sources{% endblock %}{% block content %}
+<div class="page-heading"><div><p class="eyebrow">COVERAGE &amp; FRESHNESS</p><h1>Procurement sources</h1><p>Configuration readiness is separate from ingestion success and vendor eligibility.</p></div></div>
+<div class="source-grid">{% for name, source in sources.items() %}<section class="panel"><h2>{{ name }} {{ badge(source.count|string + ' records') }}</h2><p>{{ source.description }}</p><p><strong>{{ source.ready }}</strong></p>
+<p>Latest successful ingestion: {{ source.latest_success or 'unavailable — no successful run recorded' }}</p><p>Latest attempt: {% if source.latest %}{{ source.latest.started_at }} · {{ badge(source.latest.status) }} · fetched {{ source.latest.fetched }}, rejected {{ source.latest.rejected }}{% else %}unavailable — no attempt recorded{% endif %}</p>
+<p class="muted">{{ source.limitations }}</p>
+{% if name in live_sources %}<p>{{ source.readiness_reason }}</p>
+<details><summary>Relevant configuration settings (credentials excluded)</summary><pre>{{ source.settings|as_json }}</pre></details>
+{% set source_name = name %}{% include '_ingest_form.html' %}{% endif %}<a href="{{ url_for('sources', source=name) }}">View ingestion history →</a></section>{% endfor %}</div>
+<section class="panel"><h2>{{ selected }} ingestion history · {{ total }} runs</h2>
+{% for run in history %}<article class="run"><h3>Run {{ run.id }} · {{ badge(run.status) }}</h3><p>Started {{ run.started_at }} · ended {{ run.ended_at or 'not recorded (may have been interrupted)' }}</p><p>Fetched {{ run.fetched }} · inserted {{ run.inserted }} · updated {{ run.updated }} · unchanged {{ run.unchanged }} · rejected {{ run.rejected }}</p><h4>Errors</h4><ul>{% for error in run.errors %}<li>{{ error }}</li>{% else %}<li>No errors recorded.</li>{% endfor %}</ul><details><summary>Query window, checkpoints &amp; coverage metadata</summary><pre>{{ run.metadata|as_json }}</pre></details></article>{% else %}<p class="empty">No ingestion history recorded for this source.</p>{% endfor %}
+{{ pagination(previous, following, page) }}</section>
+<section class="panel"><h2>Refresh and assessment</h2><p>Use the Dashboard to refresh all enabled, configured sources and assess new/stale records. Use Operations for assessment-only work. Dry runs make real API requests and consume quota, but store no opportunities or source runs; results remain in operation history.</p><p>SAM key presence is not proof of API access or vendor eligibility. Configure SAM_API_KEY through the existing environment/.env mechanism and restart the application. Credentials are never displayed.</p><a href="{{ url_for('operation_history') }}">Operations and history →</a></section>
+{% endblock %}

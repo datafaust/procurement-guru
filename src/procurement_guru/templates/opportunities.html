@@ -1,0 +1,30 @@
+{% extends 'base.html' %}{% from 'macros.html' import opportunity_table, pagination %}
+{% block title %}{{ 'Shortlist' if is_shortlist else 'Opportunities' }}{% endblock %}
+{% block content %}
+<div class="page-heading"><div><p class="eyebrow">{{ 'HUMAN SELECTIONS' if is_shortlist else 'OPPORTUNITY EXPLORER' }}</p><h1>{{ 'Your shortlist' if is_shortlist else 'Find your next opportunity' }}</h1>
+<p>{{ 'Opportunities explicitly selected for pursuit or subcontracting investigation.' if is_shortlist else 'Search source notices, inspect the evidence, and decide where to spend your time.' }}</p></div><span class="badge">{{ result.total }} results</span></div>
+{% if is_shortlist %}<div class="tabs"><a href="{{ url_for('shortlist') }}" {% if filters.selection != 'partner' %}aria-current="page"{% endif %}>Shortlisted &amp; pursue</a><a href="{{ url_for('shortlist', selection='partner') }}" {% if filters.selection == 'partner' %}aria-current="page"{% endif %}>Seek subcontracting</a></div>
+<div class="notice">Human selection does not confirm eligibility. Current eligibility concerns appear in the table; open a notice for evidence and missing information.</div>{% endif %}
+<form method="get" class="panel filter-grid" aria-label="Opportunity filters">
+{% if is_shortlist %}<input type="hidden" name="selection" value="{{ filters.selection or 'primary' }}">{% endif %}
+<label>Search title &amp; description<input name="search" value="{{ filters.search }}" placeholder="e.g. Python or reporting"></label>
+<label>Source<select name="source"><option value="">All sources</option>{% for value in options.source %}<option {% if filters.source == value %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+<label>Agency contains<input name="agency" value="{{ filters.agency }}" list="agencies"></label><datalist id="agencies">{% for value in options.agency %}<option value="{{ value }}">{% endfor %}</datalist>
+<label>Procurement type<input name="type" value="{{ filters.type }}" list="types" placeholder="All types"></label>
+<datalist id="types">{% for value in ['RFP','RFQ','IFB','small_purchase','subcontract','solicitation','combined_synopsis','RFI','sources_sought','presolicitation','special_notice','award','intent_to_award','administrative','amendment','cancelled','unknown'] %}<option value="{{ value }}">{% endfor %}</datalist>
+<label>Minimum technical score<input type="number" min="0" max="100" name="min_score" value="{{ filters.min_score if filters.min_score is not none else '' }}"></label>
+<label>Scope evidence<select name="evidence"><option value="">All</option>{% for value in ['sparse','scope_text_present'] %}<option {% if filters.evidence == value %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+<label>Investigation priority<select name="investigation"><option value="">All</option>{% for value in ['scope_check','metadata_check','routine'] %}<option {% if filters.investigation == value %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+{% for name, label, values in [('relevance','Relevance category',relevance_options),('service','Matched service area',service_options),('eligibility','Preliminary eligibility',eligibility_options),('status','Deadline / notice status',statuses),('freshness','Assessment freshness',['current','stale','unassessed'])] %}
+<label>{{ label }}<select name="{{ name }}"><option value="">All</option>{% for value in values %}<option {% if filters[name] == value %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>{% endfor %}
+<label>Human review<select name="review"><option value="">All decisions</option>{% for value, label in review_states.items() %}<option value="{{ value }}" {% if filters.review == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+<label>First imported on / after (UTC)<input type="date" name="imported_after" value="{{ filters.imported_after }}"></label>
+<label>Deadline on / after<input type="date" name="deadline_after" value="{{ filters.deadline_after }}"></label><label>Deadline on / before<input type="date" name="deadline_before" value="{{ filters.deadline_before }}"></label>
+<label>Sort by<select name="sort">{% for value, label in [('published','Newest publication'),('score','Highest current technical relevance'),('deadline','Earliest response deadline'),('agency','Agency A–Z'),('updated','Recently imported / updated')] %}<option value="{{ value }}" {% if filters.sort == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+<label>Results per page<input type="number" min="1" max="100" name="per_page" value="{{ filters.per_page }}"></label>
+<div class="actions"><button type="submit">Apply filters</button><a href="{{ url_for('shortlist' if is_shortlist else 'opportunities', selection=filters.selection) }}">Reset filters</a></div>
+</form>
+<p class="muted">Score, relevance, service area and eligibility filters use current assessments only. Stale explanations remain available on detail pages. “Active” means a solicitation with a future deadline, subject to source verification. “Upcoming” covers the next 14 days.</p>
+{{ opportunity_table(result.rows, return_query, is_shortlist) }}
+{{ pagination(previous, following, result.page, result.pages) }}
+{% endblock %}

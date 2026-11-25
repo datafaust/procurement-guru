@@ -1,0 +1,57 @@
+[
+  {
+    "noticeId": "synthetic-sam-1",
+    "solicitationNumber": "SYN-FED-001",
+    "title": "Synthetic Python SQL dashboard development",
+    "fullParentPathName": "SYNTHETIC DEPARTMENT.EXAMPLE AGENCY.DATA OFFICE",
+    "postedDate": "2026-11-20 12:00:00",
+    "responseDeadLine": "2099-12-28T17:00:00-05:00",
+    "type": "Combined Synopsis/Solicitation",
+    "baseType": "Presolicitation",
+    "active": "Yes",
+    "naicsCode": "541511",
+    "classificationCode": "DA01",
+    "typeOfSetAside": "SBA",
+    "typeOfSetAsideDescription": "Total Small Business Set-Aside",
+    "placeOfPerformance": {"city": {"name": "New York"}, "state": {"code": "NY"}, "country": {"code": "USA"}},
+    "description": "https://api.sam.gov/prod/opportunities/v1/noticedesc?noticeid=synthetic-sam-1",
+    "uiLink": "https://sam.gov/opp/synthetic-sam-1/view",
+    "resourceLinks": ["https://example.org/synthetic-attachment"],
+    "modifiedDate": "2026-11-21T13:00:00Z"
+  },
+  {
+    "noticeId": "synthetic-sam-2",
+    "title": "Synthetic data analytics sources sought",
+    "type": "Sources Sought",
+    "postedDate": "2026-11-21",
+    "active": "Yes",
+    "typeOfSetAside": "8A",
+    "uiLink": "https://sam.gov/opp/synthetic-sam-2/view"
+  },
+  {
+    "noticeId": "synthetic-sam-3",
+    "title": "Synthetic API integration award",
+    "type": "Award Notice",
+    "baseType": "Solicitation",
+    "active": "Yes",
+    "responseDeadLine": "2099-12-28",
+    "award": {"number": "SYN-AWARD", "awardee": {"name": "Synthetic prime contractor"}},
+    "uiLink": "https://sam.gov/opp/synthetic-sam-3/view"
+  },
+  {
+    "noticeId": "synthetic-sam-4",
+    "title": "Synthetic software development presolicitation",
+    "type": "Presolicitation",
+    "active": "Yes",
+    "responseDeadLine": "2099-12-28 17:00:00",
+    "uiLink": "https://sam.gov/opp/synthetic-sam-4/view"
+  },
+  {
+    "noticeId": "synthetic-sam-5",
+    "title": "Synthetic SQL dashboard solicitation",
+    "type": "Solicitation",
+    "active": "No",
+    "responseDeadLine": "2099-12-28T17:00:00Z",
+    "uiLink": "https://sam.gov/opp/synthetic-sam-5/view"
+  }
+]

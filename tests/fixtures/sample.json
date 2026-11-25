@@ -1,0 +1,6 @@
+[
+  {"source_record_id":"example-1","title":"Synthetic data pipeline services","agency":"Example Agency","notice_url":"https://example.org/notices/example-1","solicitation_id":"SYN-001","description":"Synthetic fixture, not an actual procurement opportunity.","opportunity_type":"RFP","published_at":"2026-11-01","due_at":"2099-12-01T14:00:00","location":"NYC"},
+  {"source_record_id":"example-2","title":"Synthetic analytics notice without deadline","agency":"Example Agency","notice_url":"https://example.org/notices/example-2","opportunity_type":"RFQ"},
+  {"source_record_id":"example-3","title":"Synthetic award","notice_url":"https://example.org/notices/example-3","opportunity_type":"award","due_at":"2099-12-01"},
+  {"source_record_id":"example-4","title":"Synthetic expired bid","notice_url":"https://example.org/notices/example-4","opportunity_type":"bid","due_at":"2020-01-01"}
+]

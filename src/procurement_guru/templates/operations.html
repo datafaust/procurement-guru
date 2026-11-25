@@ -1,0 +1,23 @@
+{% extends 'base.html' %}{% from 'macros.html' import badge %}
+{% block title %}Operations{% endblock %}{% block content %}
+<h1>Operations</h1><p>One background operation at a time. Continue browsing while it runs; reload this page to see progress. Partial means some work succeeded or coverage is incomplete. Timestamps are UTC. Last 30 operations shown.</p>
+<section class="panel"><h2>Assess opportunities</h2><form method="post" class="filter-grid">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="kind" value="assess">
+<label>Source<select name="source"><option value="all">All stored sources</option>{% for name in live_sources %}<option>{{ name }}</option>{% endfor %}</select></label>
+<label>Assessment scope<select name="mode"><option value="pending">New and stale only</option><option value="unassessed">Unassessed only</option><option value="stale">Stale only</option><option value="all">Complete reassessment (replace current assessments)</option></select></label><button>Run assessment</button></form>
+<p>Human notes, decisions and next actions are preserved. Reassessment uses the current profile and existing deterministic rules.</p></section>
+<p><a href="{{ url_for('sources') }}">Individual source ingestion</a> · <a href="{{ url_for('dashboard') }}">Refresh all and assess</a> · <a href="{{ url_for('opportunities', freshness='current', sort='updated') }}">Find assessed opportunities</a></p>
+{% for job in jobs %}<article class="panel" id="job-{{ job.id }}"><h2>#{{ job.id }} {{ job.kind }} · {{ badge(job.status) }}{% if selected == job.id|string %} · Selected{% endif %}</h2>
+<p>Started {{ job.started_at }} · ended {{ job.ended_at or 'pending — reload for progress' }}</p>
+{% if job.results.get('error') %}<p class="notice">{{ job.results.error }}</p>{% endif %}
+{% for name, result in job.results.get('sources',{}).items() %}<h3>{{ name }} · {{ result.status }}</h3>
+<p>Source started {{ result.get('started_at','not recorded') }} · ended {{ result.get('ended_at','not recorded') }}</p>
+<p>{{ result.get('reason','') }} {{ result.get('error','') }}</p>
+<p>Fetched {{ result.get('fetched',0) }} · inserted {{ result.get('inserted',0) }} · updated {{ result.get('updated',0) }} · unchanged {{ result.get('unchanged',0) }} · rejected {{ result.get('rejected',0) }}</p>
+{% set metadata=result.get('metadata',{}) %}<p>Duplicate records skipped: {{ metadata.get('duplicates_skipped','not measured') }} · API search attempts: {{ metadata.get('search_attempts','not measured') }} · Limit reached: {{ metadata.get('limit_reached','unknown') }} · Complete requested window: {{ metadata.get('complete_window','unknown') }}</p>
+{% for error in result.get('errors',[]) %}<p class="notice">{{ error }}</p>{% endfor %}
+<details><summary>Source results and coverage</summary><pre>{{ result|as_json }}</pre></details>{% endfor %}
+{% if job.results.get('assessment') %}<p>Assessed {{ job.results.assessment.assessed }} · newly assessed {{ job.results.assessment.newly_assessed }} · reassessed {{ job.results.assessment.reassessed }} · unchanged {{ job.results.assessment.unchanged }}</p>{% endif %}
+{% if job.results.get('report') %}<p><a href="{{ url_for('report_file', filename=job.results.report) }}">View Markdown report</a> · <a href="{{ url_for('report_file', filename=job.results.report, download=1) }}">Download</a></p>{% endif %}
+<details><summary>Requested parameters</summary><pre>{{ job.parameters|as_json }}</pre></details></article>{% else %}<p>No operations recorded.</p>{% endfor %}
+{% endblock %}

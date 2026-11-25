@@ -1,0 +1,134 @@
+business_name = "Queens Tech Bros LLC"
+version = "qtb-2026-11-25.2"
+
+[thresholds]
+moderate = 35
+high = 65
+
+[evidence]
+# Source boilerplate does not describe the actual scope.
+boilerplate_phrases = ["This Request for Proposal", "Responses to this RFx should be submitted via PASSPort"]
+
+[business]
+team_size = 1
+subcontracting_possible = true
+preferred_engagement = "Small, well-defined project-based technical consulting"
+preferred_regions = ["NYC", "NYS"]
+include_remote_us = true
+company_past_performance = []
+individual_experience = []
+# Preferences describe intent, not verified eligibility or scoring inputs.
+# Financial/operational facts remain unknown until explicitly verified.
+financial_constraints = []
+operational_constraints = []
+
+[qualifications]
+# Named facts: "met", "not_met", "unknown". Empty means unknown, NOT not_met.
+# Do not mark company past performance based on individual experience.
+
+[[groups]]
+name = "Data analytics and business intelligence"
+weight = 35
+cap = 75
+terms = ["data analytics", "analytics", "business intelligence", "data visualization", "data analysis", "Power BI", "Microsoft Fabric", "R development", "R Shiny", "Shiny applications", "statistical modeling", "statistical modelling", "research analytics", "predictive analytics", "monitoring and evaluation", "monitoring, evaluation and learning", "M&E", "MEL", "data quality", "program performance"]
+strong_weight = 65
+strong_terms = ["data analytics", "business intelligence", "data analysis", "statistical modeling", "statistical modelling", "research analytics", "predictive analytics"]
+
+[[groups]]
+name = "Data engineering and integration"
+weight = 35
+cap = 75
+terms = ["data engineering", "data pipeline", "data pipelines", "ETL", "ELT", "data integration", "API integration", "data migration", "data migrations", "data engineer", "systems integration", "system integration", "integration architect"]
+strong_weight = 65
+strong_terms = ["data engineering", "data pipeline", "data pipelines", "ETL", "data integration", "API integration", "data migration", "systems integration", "system integration"]
+
+[[groups]]
+name = "Software development"
+weight = 35
+cap = 75
+terms = ["backend development", "Python", "backend", "API development", "software development", "software developer", "custom software", "web application", "web software", "IT consulting", "IT consultant", "information system", "software applications", "information systems", "software maintenance", "application support", "application maintenance", "software operations and maintenance", "application modernization", "systems modernization", "web-based payment portal", "DHIS2", "digital health", "health information system", "health information systems"]
+strong_weight = 65
+strong_terms = ["software development", "custom software", "API development", "backend development", "application support", "application maintenance", "software operations and maintenance", "application modernization", "systems modernization", "web-based payment portal"]
+
+[[groups]]
+name = "Database services"
+weight = 35
+cap = 75
+terms = ["SQL", "database development", "database design", "database services", "database administration"]
+strong_weight = 65
+strong_terms = ["database development", "database design", "database services", "database administration"]
+
+[[groups]]
+name = "Reporting and dashboards"
+weight = 35
+cap = 75
+terms = ["dashboard", "dashboards", "reporting automation", "automated reporting", "reporting data", "indicator reporting"]
+strong_weight = 65
+strong_terms = ["reporting automation", "automated reporting"]
+
+[[groups]]
+name = "Automation"
+weight = 35
+cap = 75
+terms = ["workflow automation", "process automation", "robotic process automation"]
+strong_weight = 65
+strong_terms = ["workflow automation", "process automation", "robotic process automation"]
+
+[[groups]]
+name = "Artificial intelligence and machine learning (emerging)"
+weight = 25
+cap = 40
+terms = ["artificial intelligence", "machine learning", "AI solutions", "AI implementation", "retrieval augmented generation", "RAG"]
+
+[[groups]]
+name = "Document digitization and processing (emerging)"
+weight = 25
+cap = 40
+terms = ["document processing", "document digitization", "OCR", "optical character recognition", "digital archives", "knowledge management"]
+
+[[groups]]
+name = "Cloud and data modernization (adjacent)"
+weight = 25
+cap = 40
+terms = ["cloud data", "cloud-based data", "data modernization", "legacy modernization", "legacy system modernization"]
+
+[[groups]]
+name = "Forecasting and modeling investigation"
+weight = 35
+cap = 40
+terms = ["forecasting", "hydrologic modeling", "hydrological modeling", "simulation modeling"]
+
+[[negative_groups]]
+name = "Physical goods and facilities"
+weight = 10
+cap = 20
+terms = ["construction", "reconstruction", "road maintenance", "building maintenance", "plumbing", "HVAC", "food supply", "food pantry", "janitorial", "vehicle procurement", "landscaping", "tree planting", "uniforms", "security guards", "security staffing", "medical equipment", "roof replacement", "roofs replacement"]
+
+[[negative_groups]]
+name = "Scale and staffing concerns"
+weight = 10
+cap = 20
+terms = ["staff augmentation", "enterprise-wide", "24/7 managed service desk", "hardware-only"]
+
+# Acquisition preferences only. Assessment uses a separate bounded evidence table.
+# --targeted uses this table; --broad searches without code/location restrictions.
+[federal_discovery]
+ptypes = ["o", "k", "p", "r", "s", "a"]
+naics = ["541511", "541512", "541519", "518210"]
+# DA01: application development labor; R617: electronic records/digitization.
+# Leave PSC unrestricted initially to avoid intersecting away useful NAICS matches.
+psc = []
+# Optional: state = "NY". Missing place of performance does not mean remote.
+
+# Supporting classification evidence; never proof of services or eligibility.
+[technical_evidence]
+naics = ["541511", "541512", "541519", "518210", "541715"]
+psc = ["DA01", "DB01", "DC01", "DE01", "R617"]
+code_weight = 5
+code_cap = 10
+commercial_penalty = 20
+commercial_cap = 25
+commercial_terms = ["license", "licenses", "licensing", "renewal", "renewals", "subscription", "subscriptions", "reseller", "resale", "hardware procurement", "storage hardware", "computer hardware", "hardware and software maintenance", "software assurance", "brand name", "off-the-shelf"]
+custom_work_terms = ["custom software", "software development", "application development", "API development", "systems integration", "data integration", "implementation services", "statistical modeling"]
+# Ambiguous titles create a scope-check queue, not technical points.
+investigation_terms = ["software", "information technology", "IT services", "technology consulting", "technical consulting", "modeling", "modelling", "research services", "application modernization"]

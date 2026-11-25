@@ -1,0 +1,136 @@
+import os
+from dataclasses import dataclass
+from pathlib import Path
+import tomllib
+
+from dotenv import find_dotenv, load_dotenv
+
+
+def load_environment() -> None:
+    """Load one dotenv file without overriding the launching process environment."""
+    explicit = os.environ.get('PROCUREMENT_GURU_ENV_FILE')
+    try:
+        if explicit:
+            path = Path(explicit).expanduser()
+            if not path.is_file():
+                raise ValueError('Configured environment file is missing or not a file')
+        else:
+            discovered = find_dotenv(usecwd=True)
+            path = Path(discovered) if discovered else None
+            if path is None:
+                # Editable/source installs can find their checkout from any cwd.
+                checkout = Path(__file__).resolve().parents[2]
+                if (checkout / 'src/procurement_guru/config.py').resolve() == Path(__file__).resolve():
+                    candidate = checkout / '.env'
+                    if candidate.is_file():
+                        path = candidate
+        if path is not None:
+            # No shell evaluation or variable expansion into other settings.
+            load_dotenv(path, override=False, interpolate=False, encoding='utf-8')
+    except (OSError, UnicodeError):
+        raise ValueError('Cannot read environment file; check access and UTF-8 encoding') from None
+
+
+def redact_credentials(value):
+    """Apply the existing recursive sanitizer to all configured API credentials."""
+    from procurement_guru.connectors.sam_gov import sanitize
+    value = sanitize(value)
+    from procurement_guru.connectors.registry import SOCRATA_DATASETS
+    for name in {'SAM_API_KEY', 'SOCRATA_APP_TOKEN', *[d.token_env for d in SOCRATA_DATASETS.values()]}:
+        value = sanitize(value, os.environ.get(name, '').strip())
+    return value
+
+
+@dataclass(frozen=True)
+class Settings:
+    db: str = 'data/procurement.sqlite3'
+    profile: str | None = None
+    report_dir: str = 'data/reports'
+    enabled: bool = True
+    days: int = 30
+    limit: int = 100
+    page_size: int = 100
+    timeout: float = 30.0
+    retries: int = 2
+    request_interval: float = 0.25
+
+    def __post_init__(self):
+        if type(self.enabled) is not bool:
+            raise ValueError('enabled must be boolean')
+        for key in ('days', 'limit', 'page_size'):
+            if type(getattr(self, key)) is not int or getattr(self, key) < 1:
+                raise ValueError(f'{key} must be a positive integer')
+        if self.page_size > 1000:
+            raise ValueError('page_size must be <= 1000')
+        if type(self.retries) is not int or not 0 <= self.retries <= 5:
+            raise ValueError('retries must be between 0 and 5')
+        import math
+        if not math.isfinite(self.timeout) or not 0 < self.timeout <= 120:
+            raise ValueError('timeout must be finite and between 0 and 120 seconds')
+        if not math.isfinite(self.request_interval) or self.request_interval < 0:
+            raise ValueError('request_interval must be finite and nonnegative')
+
+
+@dataclass(frozen=True)
+class PASSPortSettings(Settings):
+    enabled: bool = False
+    bulk_file: str | None = None
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.bulk_file is not None and (not isinstance(self.bulk_file, str) or not self.bulk_file.strip()):
+            raise ValueError('PASSPort bulk_file must be a nonempty local path')
+
+
+@dataclass(frozen=True)
+class NYSCRSettings(Settings):
+    enabled: bool = False
+    inbox_dir: str | None = None
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.inbox_dir is not None and (not isinstance(self.inbox_dir, str) or not self.inbox_dir.strip()):
+            raise ValueError('NYSCR inbox_dir must be a nonempty local path')
+
+
+@dataclass(frozen=True)
+class SAMSettings(Settings):
+    max_requests: int = 10
+    ptypes: tuple[str, ...] = ()
+    naics: tuple[str, ...] = ()
+    psc: tuple[str, ...] = ()
+    state: str | None = None
+    zip: str | None = None
+
+    def __post_init__(self):
+        super().__post_init__()
+        import re
+        if type(self.max_requests) is not int or not 1 <= self.max_requests <= 100:
+            raise ValueError('SAM max_requests must be between 1 and 100')
+        if self.days > 365:
+            raise ValueError('SAM days must be <= 365')
+        for key, pattern in [('ptypes', r'[uparsogki]'), ('naics', r'\d{6}'), ('psc', r'[A-Z0-9]{1,4}')]:
+            values = getattr(self, key)
+            if not isinstance(values, (list, tuple)) or any(not isinstance(v, str) or not re.fullmatch(pattern, v) for v in values):
+                raise ValueError(f'invalid SAM {key} filters')
+        if self.state is not None and (not isinstance(self.state, str) or not re.fullmatch(r'[A-Z]{2}', self.state)):
+            raise ValueError('SAM state must be a two-letter code')
+        if self.zip is not None and (not isinstance(self.zip, str) or not re.fullmatch(r'\d{5}', self.zip)):
+            raise ValueError('SAM zip must be five digits')
+
+
+def load_settings(path: str | None = None, *, source: str = 'nyc') -> Settings:
+    load_environment()
+    path = path or os.environ.get('PROCUREMENT_GURU_CONFIG')
+    data = tomllib.loads(Path(path).read_text()) if path else {}
+    options = dict(data.get(source, {}))
+    if source == 'world_bank':
+        options.setdefault('enabled', False)
+    from procurement_guru.connectors.registry import SOCRATA_DATASETS
+    if source in SOCRATA_DATASETS:
+        options.setdefault('enabled', SOCRATA_DATASETS[source].enabled_by_default)
+    cls = SAMSettings if source == 'sam' else NYSCRSettings if source == 'nyscr' else PASSPortSettings if source == 'passport' else Settings
+    return cls(db=os.environ.get('PROCUREMENT_GURU_DB') or
+                    data.get('database', {}).get('path', Settings.db),
+                    profile=os.environ.get('PROCUREMENT_GURU_PROFILE') or data.get('assessment', {}).get('profile'),
+                    report_dir=data.get('assessment', {}).get('report_dir', Settings.report_dir), **options)

@@ -1,0 +1,19 @@
+{% extends 'base.html' %}{% from 'macros.html' import badge %}
+{% block title %}Dashboard{% endblock %}{% block content %}
+<div class="page-heading"><div><p class="eyebrow">QTB BUSINESS DEVELOPMENT</p><h1>Your procurement workspace</h1><p>A short path from sourced notices to evidence-backed human decisions.</p></div><a class="button" href="{{ url_for('opportunities') }}">Explore opportunities →</a></div>
+<section class="panel"><h2>Daily operations</h2>
+<p>Refresh uses the publication lookbacks and record caps below, then assesses only new/stale records. Unconfigured or disabled sources are skipped; successful imports survive other source failures.</p>
+{% set source_name = 'all' %}{% include '_ingest_form.html' %}
+{% if jobs %}{% set job = jobs[0] %}<p>Latest operation: <a href="{{ url_for('operation_history', job=job.id) }}">#{{ job.id }} · {{ job.kind }} · {{ job.status }}</a> · {{ job.started_at }} · ended {{ job.ended_at or 'pending' }}</p>
+<p>Newly imported in this operation: {% for name, result in job.results.get('sources',{}).items() %}{{ name }} {{ result.get('inserted',0) }} {% endfor %} · Newly assessed: {{ job.results.get('assessment',{}).get('newly_assessed',0) }} · Total assessed: {{ job.results.get('assessment',{}).get('assessed',0) }}</p>{% endif %}
+<p><a href="{{ url_for('opportunities', imported_after=g.explorer.now.date().isoformat()) }}">Recently imported (today UTC)</a> · <a href="{{ url_for('opportunities', review='new', relevance='HIGH RELEVANCE') }}">High relevance, unreviewed</a> · <a href="{{ url_for('operation_history') }}">Assessment controls and history</a></p></section>
+<div class="metrics">{% for card in cards %}<a class="metric" href="{{ card.url }}"><strong>{{ card.value }}</strong><span>{{ card.label }}</span></a>{% endfor %}</div>
+<p class="muted">Relevance and eligibility counts include current assessments only. Stale and unassessed records have unavailable findings. Zero means none in this database, not complete source coverage. Expired counts refer to passed response deadlines, separately from award status.</p>
+<div class="two-columns"><section class="panel"><h2>Upcoming response deadlines</h2><p>Provisional open solicitations within 14 days; eligibility still needs verification.</p>
+{% for row in upcoming.rows %}<article class="list-item"><a href="{{ url_for('opportunity', row_id=row.id) }}">{{ row.title }}</a><small>{{ row.agency }} · {{ row.due_at }} · {{ row.source_timezone }}</small></article>{% else %}<p class="empty">No upcoming open solicitation deadlines in this database.</p>{% endfor %}
+<a href="{{ url_for('opportunities', status='upcoming', sort='deadline') }}">View all {{ upcoming.total }} upcoming deadlines →</a></section>
+<section class="panel"><h2>Sources &amp; latest ingestion</h2>
+{% for source in stats.sources %}<article class="list-item"><a href="{{ url_for('opportunities', source=source.source) }}">{{ source.source }} · {{ source.count }} records</a><small>Latest successful ingestion: {{ source.latest_success or 'unavailable — no successful run recorded' }}</small></article>{% else %}<p class="empty">No sourced records or ingestion runs yet.</p>{% endfor %}
+{% for run in latest %}<p>{{ badge(run.source) }} Latest attempt {{ run.id }} · {{ run.status }} · {{ run.ended_at or run.started_at }}</p>{% endfor %}
+<a href="{{ url_for('sources') }}">Inspect source readiness, failures &amp; coverage →</a></section></div>
+{% endblock %}

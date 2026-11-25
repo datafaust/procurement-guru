@@ -1,0 +1,39 @@
+{% extends 'base.html' %}{% from 'macros.html' import badge, source_link %}
+{% block title %}{{ row.title }}{% endblock %}
+{% block content %}
+<a href="{{ back }}">← Back to results</a>
+<div class="page-heading"><div><p class="eyebrow">{{ row.source }} · OPPORTUNITY {{ row.id }}</p><h1>{{ row.title }}</h1><p>{{ row.agency or 'Agency not stated' }}</p></div>{{ source_link(row.notice_url) }}</div>
+<div class="detail-grid"><div>
+<section class="panel"><h2>Procurement information</h2><dl class="facts">
+{% for key, value in [('Source',row.source),('Agency',row.agency),('Solicitation identifier',row.solicitation_id),('Source opportunity identifier',row.source_record_id),('Procurement type',viewed.classification),('Original normalized type',row.opportunity_type),('Published',row.published_at),('Response deadline',row.due_at),('Deadline precision',row.due_precision),('Source timezone',row.source_timezone),('Original deadline text',row.due_text),('Opportunity status',viewed.status),('Actionability',viewed.actionability),('Location',row.location),('First seen',row.first_seen_at),('Last seen',row.last_seen_at),('Retrieved',row.retrieved_at)] %}<dt>{{ key }}</dt><dd>{{ value or 'not stated' }}</dd>{% endfor %}
+</dl><p class="muted">Future deadlines support provisional availability. Awards and early-stage notices are intelligence; check the official package before acting.</p>
+<h3>Description</h3><div class="prose">{{ row.description or 'Description not stated. Inspect the official notice and solicitation package.' }}</div>
+<h3>Source parsing caveats</h3><ul>{% for warning in warnings %}<li>{{ warning }}</li>{% else %}<li>No parsing warnings recorded.</li>{% endfor %}</ul></section>
+<section class="panel"><h2>Technical assessment {{ badge(freshness) }}</h2>
+{% if freshness == 'stale' %}<div class="notice">Historical assessment — stale. The score and eligibility below must be refreshed with the CLI before use. Source content, profile, engine or date may have changed.</div>{% endif %}
+{% if assessment %}
+<p><strong class="score">{{ assessment.technical_score }}/100</strong> · {{ assessment.relevance }}</p><p>Technical relevance only. Comprehensive bid/no-bid score: not assessed.</p>
+<p>Scope evidence: {{ assessment.evidence_completeness or 'unavailable' }} · Investigation: {{ assessment.investigation_priority or 'unavailable' }}. Scope text presence does not verify completeness or eligibility.</p>
+<p>Supporting code points: {{ assessment.code_support or 0 }}; commercial cap reduction: {{ assessment.commercial_score_reduction or 0 }}. Final score includes these adjustments.</p>
+<ul>{% for item in assessment.code_evidence %}<li>{{ item.field }}={{ item.code }} (supporting metadata only)</li>{% endfor %}{% for term in assessment.commercial_matches %}<li>Commercial signal: {{ term }}</li>{% endfor %}{% for term in assessment.investigation_hints %}<li>Investigation hint: {{ term }} (no points)</li>{% endfor %}</ul>
+<dl class="facts"><dt>Assessed at</dt><dd>{{ assessment.assessed_at }}</dd><dt>Engine / profile</dt><dd>{{ assessment.engine_version }} / {{ assessment.profile_version }}</dd><dt>Classification explanation</dt><dd>{{ assessment.classification_reason }}</dd><dt>Matched service areas</dt><dd>{{ assessment.service_areas|join(', ') or 'No configured matches' }}</dd><dt>Scoring arithmetic</dt><dd>Positive {{ assessment.raw_positive_score }} (includes bounded code support) − penalty {{ assessment.negative_penalty }} − commercial cap reduction {{ assessment.commercial_score_reduction or 0 }} → {{ assessment.technical_score }} (rounded, 0–100)</dd></dl>
+{% for key, label in [('positive_matches','Positive keyword matches'),('negative_matches','Negative keyword matches')] %}<h3>{{ label }}</h3><ul>{% for match in assessment[key] %}<li><strong>{{ match.service_area }}</strong>: {{ match.terms|join(', ') }} · contribution {{ match.contribution }}</li>{% else %}<li>No configured keyword matches.</li>{% endfor %}</ul>{% endfor %}
+<h3>Preliminary eligibility</h3><p>{{ badge(assessment.eligibility) }}{% if freshness == 'stale' %} — historical finding{% endif %}</p>
+<h3>Supporting evidence</h3><ul>{% for evidence in assessment.eligibility_evidence %}<li>{{ badge(evidence.finding) }} {{ evidence.evidence }}{% if evidence.qualification %} · {{ evidence.qualification }}{% endif %}{% if evidence.timing %} · required at {{ evidence.timing }}{% endif %} · {{ source_link(evidence.source_url) }}</li>{% else %}<li>Requirements not stated / not comprehensively checked. Absence of evidence does not establish eligibility.</li>{% endfor %}</ul>
+{% for key, label in [('disqualifiers','Confirmed exclusions'),('concerns','Potential concerns'),('missing_information','Missing information')] %}<h3>{{ label }}</h3><ul>{% for item in assessment[key] %}<li>{{ item }}</li>{% else %}<li>None recorded in this assessment; unverified requirements remain unknown.</li>{% endfor %}</ul>{% endfor %}
+<h3>Suggested next action</h3><p>{{ assessment.next_action }}</p>
+{% else %}<div class="notice">Unassessed. Technical relevance and eligibility are unavailable. Run <code>procurement-guru --db PATH assess</code> using the database above.</div>{% endif %}
+</section>
+{% if metadata is not none %}<section class="panel"><h2>{% if row.source == 'passport' %}PASSPort Public metadata{% elif row.source == 'nyscr' %}NYSCR email metadata{% else %}Federal metadata{% endif %}</h2><p class="muted">{% if row.source == 'passport' %}Public bulk snapshot only. Verify current package, NYC timezone assumption and eligibility. Vendor registration is separate from discovery. Selections Made does not confirm an award.{% elif row.source == 'nyscr' %}Local snapshot only. Live email format is unverified; inspect the official notice for current availability, eligibility and amendments.{% else %}Source evidence only. Missing information means not stated; remote eligibility is unverified. Authenticated SAM live validation remains pending.{% endif %}</p><dl class="facts">{% for key, value in metadata.items() %}<dt>{{ key }}</dt><dd>{% if value %}{% if value is mapping %}<pre>{{ value|as_json }}</pre>{% else %}{{ value }}{% endif %}{% else %}not stated{% endif %}</dd>{% endfor %}</dl>
+{% if row.source == 'sam' %}
+<h3>Attachment references</h3><p>References only; nothing downloaded or analyzed.</p><ul>{% for attachment in attachments %}<li>{% if attachment|notice_link %}<a href="{{ attachment|notice_link }}" target="_blank" rel="noopener noreferrer">{{ attachment }}</a>{% else %}{{ attachment|as_json }}{% endif %}</li>{% else %}<li>not stated</li>{% endfor %}</ul></section>{% endif %}
+{% if row.source != 'sam' %}</section>{% endif %}{% endif %}
+</div>
+<aside><section class="panel review"><p class="eyebrow">HUMAN DECISION</p><h2>Your review</h2><p>Selection and notes do not change automated eligibility findings.</p>
+<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Review status<select name="state">{% for value, label in review_states.items() %}<option value="{{ value }}" {% if row.review_state == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+<label>Reviewer notes<textarea name="notes" rows="9" maxlength="10000">{{ row.notes or '' }}</textarea></label>
+<label>Next action<textarea name="next_action" rows="3" maxlength="1000">{{ row.next_action or '' }}</textarea></label>
+<button type="submit">Save review</button></form>
+<p class="muted">Shortlisted and Pursue appear on your shortlist. Seek subcontracting has its own shortlist filter. Saved reviews survive imports and reassessments.</p></section></aside></div>
+{% endblock %}

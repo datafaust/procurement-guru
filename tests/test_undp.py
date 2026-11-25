@@ -227,9 +227,11 @@ def test_detail_refresh_expiry_and_failure_keeps_old_scope():
         assert db.get(1)['description'] == before
         c = detail_connector(detail_limit=2, detail_request_interval=0, fail='nego_id')
         c.now = NOW + timedelta(days=16)
+        saved_metadata = json.loads(next(r for r in db.all() if r['source_record_id'] == '52066')['source_payload'])['detail_metadata']
         result = ingest(db, c)
         assert result['status'] == 'success' and c.metadata['detail_failed'] == 1
         assert all(r['description'] for r in db.all())
+        assert json.loads(next(r for r in db.all() if r['source_record_id'] == '52066')['source_payload'])['detail_metadata'] == saved_metadata
 
 
 def test_detail_cap_failures_delays_and_partial_success(monkeypatch):
@@ -290,3 +292,147 @@ def test_detail_portal_footer_in_same_paragraph(marker):
     html = ('<div class="postContent"><h2>Introduction</h2><p>' + scope +
             ' ' + marker + '. Use the forgotten password feature.</p></div>')
     assert parse_detail(html.encode()) == scope
+
+
+def test_unchanged_detail_refresh_preserves_verified_requirements_and_provenance():
+    from copy import deepcopy
+    from datetime import timedelta
+    from procurement_guru.assessment import content_fingerprint, DISQUALIFIED
+    from procurement_guru.profile import Profile
+
+    with Database(':memory:') as db:
+        ingest(db, detail_connector(detail_limit=2, detail_request_interval=0))
+        before = next(r for r in db.all() if r['source_record_id'] == '52066')
+        db.save_review(before['id'], 'skip', 'verified restriction', 'retain evidence')
+        profile = load_profile()
+        data = deepcopy(profile.data)
+        data['qualifications']['test_requirement'] = 'not_met'
+        data['notice_reviews'] = {'undp:52066': {
+            'content_fingerprint': content_fingerprint(before), 'complete': True,
+            'evidence': 'Verified synthetic requirement', 'requirements': [{
+                'qualification': 'test_requirement', 'timing': 'proposal',
+                'nonwaivable': True, 'evidence': 'Required at proposal time'}]}}
+        profile = Profile(data, profile.fingerprint)
+        c = detail_connector(detail_limit=2, detail_request_interval=0)
+        c.now = NOW + timedelta(days=8)
+        ingest(db, c)
+        after = db.get(before['id'])
+        old_metadata = json.loads(before['source_payload'])['detail_metadata']
+        new_metadata = json.loads(after['source_payload'])['detail_metadata']
+        assert new_metadata['retrieved_at'] != old_metadata['retrieved_at']
+        assert content_fingerprint(before) == content_fingerprint(after)
+        assert assess(after, profile, c.now)['eligibility'] == DISQUALIFIED
+        assert (after['review_state'], after['notes'], after['next_action']) == (
+            'skip', 'verified restriction', 'retain evidence')
+        assert db.stats()['observations'] > 2
+        changed = {**after, 'description': after['description'] + ' Changed requirements.'}
+        assert content_fingerprint(changed) != content_fingerprint(after)
+        assert assess(changed, profile, c.now)['eligibility'] == MANUAL
+        payload = json.loads(after['source_payload'])
+        payload['reference'] = 'AMENDED'
+        assert content_fingerprint({**after, 'source_payload': json.dumps(payload)}) != content_fingerprint(after)
+
+
+def test_detail_http_attempt_budget_delays_and_failures_not_cached(monkeypatch):
+    from urllib.error import HTTPError
+    from procurement_guru.connectors.undp import fetch_html
+
+    attempts, delays = [], []
+    def fail(request, **kwargs):
+        attempts.append(request.full_url)
+        raise HTTPError(request.full_url, 503, 'synthetic failure', {}, None)
+    monkeypatch.setattr('procurement_guru.connectors.undp.time.sleep', delays.append)
+    with Database(':memory:') as db:
+        for run in (1, 2):
+            c = detail_connector(detail_limit=2, detail_request_interval=10, retries=2)
+            c.detail_reader = lambda url, settings: fetch_html(url, settings, opener=fail, sleep=delays.append)
+            result = ingest(db, c)
+            assert result['status'] == 'success'
+            assert len(attempts) == 2 * run and delays == [10] * run
+            metadata = json.loads(db.stats()['recent_runs'][0]['metadata'])
+            assert metadata['detail_requested'] == metadata['detail_failed'] == 2
+            assert len(metadata['detail_errors']) == 2
+            assert metadata['detail_cached'] == metadata['detail_enriched'] == 0
+            assert all(not r['description'] for r in db.all())
+
+
+def test_malformed_listing_row_is_rejected_without_aborting_enrichment():
+    payload = PROMISING.replace(b'RFP - Python developer', b'')
+    c = detail_connector(payload=payload, detail_limit=2, detail_request_interval=0)
+    with Database(':memory:') as db:
+        result = ingest(db, c)
+        assert result['status'] == 'partial'
+        assert (result['fetched'], result['inserted'], result['rejected']) == (2, 1, 1)
+        assert len(result['errors']) == 1 and 'invalid source record' in result['errors'][0]
+        assert len(c.calls) == 1 and db.all()[0]['description']
+
+
+def test_parser_version_invalidates_detail_cache(monkeypatch):
+    with Database(':memory:') as db:
+        ingest(db, detail_connector(detail_limit=2, detail_request_interval=0))
+        monkeypatch.setattr('procurement_guru.connectors.undp.DETAIL_PARSER_VERSION', 3)
+        c = detail_connector(detail_limit=2, detail_request_interval=0)
+        ingest(db, c)
+        assert len(c.calls) == 2 and c.metadata['detail_cached'] == 0
+        assert all(json.loads(r['source_payload'])['detail_metadata']['parser_version'] == 3 for r in db.all())
+        cached = detail_connector(detail_limit=2, detail_request_interval=0)
+        ingest(db, cached)
+        assert not cached.calls and cached.metadata['detail_cached'] == 2
+
+
+@pytest.mark.parametrize('override', [False, True])
+def test_cli_profile_reaches_candidate_selection_and_reassessment(tmp_path, monkeypatch, override):
+    from procurement_guru import cli
+    configured = tmp_path / 'configured.toml'
+    custom = tmp_path / 'override.toml'
+    default = Path('src/procurement_guru/default_profile.toml').read_text()
+    configured.write_text(default)
+    custom.write_text(default.replace('"Python"', '"quasar"'))
+    settings = UNDPSettings(profile=str(configured), detail_limit=1, detail_request_interval=0)
+    monkeypatch.setattr(cli, 'load_settings', lambda *a, **kw: settings)
+    calls = []
+    payload = FIXTURE.replace(b'RFP - Data &amp; Results Systems Specialist', b'RFP quasar').replace(
+        b'IC - Analytics Workflow Consultant', b'Office chairs')
+    def factory(name, effective):
+        assert effective.profile == str(custom if override else configured)
+        def reader(*args):
+            calls.append(args[0])
+            return DETAIL_HTML, {}
+        return UNDPConnector(effective, reader=lambda *_: (payload, {}), detail_reader=reader, now=NOW)
+    monkeypatch.setattr(cli, 'create_connector', factory)
+    database = tmp_path / 'cli.sqlite3'
+    args = ['--db', str(database)]
+    if override:
+        args += ['--profile', str(custom)]
+    assert cli.main(args + ['ingest', '--source', 'undp']) == 0
+    assert len(calls) == int(override)
+    if override:
+        with Database(str(database)) as db:
+            row = next(r for r in db.all() if r['description'])
+            assert db.assessment(row['id'])['profile_fingerprint'] == load_profile(str(custom)).fingerprint
+
+
+@pytest.mark.parametrize('destination', [
+    'https://example.invalid/notice', 'http://127.0.0.1/private',
+    ENDPOINT + 'attachment.pdf', ENDPOINT + 'view_negotiation.cfm?nego_id=999',
+])
+def test_detail_redirects_refused_before_any_followup_request(monkeypatch, destination):
+    from io import BytesIO
+    from email.message import Message
+    from urllib.request import HTTPSHandler, build_opener
+    from urllib.response import addinfourl
+    from procurement_guru.connectors import undp
+
+    calls = []
+    class RedirectResponse(HTTPSHandler):
+        def https_open(self, request):
+            calls.append(request.full_url)
+            headers = Message()
+            headers['Location'] = destination
+            response = addinfourl(BytesIO(b''), headers, request.full_url, 302)
+            response.msg = 'Found'
+            return response
+    monkeypatch.setattr(undp, 'build_opener', lambda handler: build_opener(handler, RedirectResponse()))
+    with pytest.raises(ConnectorError, match='redirect refused'):
+        undp.fetch_html(ENDPOINT + 'view_negotiation.cfm?nego_id=52066', UNDPSettings())
+    assert len(calls) == 1

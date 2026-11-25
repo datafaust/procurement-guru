@@ -63,7 +63,7 @@ from procurement_guru.connectors.undp import ENDPOINT as UNDP_ENDPOINT, LIMITATI
 SOURCE_INFO['undp'] = dict(description='UNDP — authorized procurement notices listing HTML',
     ready='Ready; authorized listing snapshot; details opt-in, no key required', limitations=UNDP_LIMITATIONS,
     endpoint=UNDP_ENDPOINT, schema_validated_on=UNDP_VALIDATED,
-    access='authorized public listing HTML; one request per run; never follow detail/document links',
+    access='authorized public listing HTML; optional bounded detail reads; no redirects or documents for details',
     credential='none; eligibility remains unverified', live_validation=f'successful {UNDP_VALIDATED}')
 LIVE_SOURCES = ('nyc', 'sam', *[n for n in SOCRATA_DATASETS if n != 'nyc'], 'nyscr', 'passport', 'world_bank', 'undp')
 

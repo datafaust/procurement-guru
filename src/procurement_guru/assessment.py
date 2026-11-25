@@ -69,7 +69,15 @@ def content_fingerprint(row: dict) -> str:
     # Retrieval timestamps deliberately excluded: unchanged refreshes do not invalidate.
     fields = ('title', 'description', 'agency', 'opportunity_type', 'published_at', 'due_at',
               'due_precision', 'source_timezone', 'notice_url', 'source_payload', 'warnings', 'location')
-    return hashlib.sha256(json.dumps({k: row.get(k) for k in fields}, sort_keys=True).encode()).hexdigest()
+    content = {k: row.get(k) for k in fields}
+    if row.get('source') == 'undp':
+        payload = json.loads(row['source_payload'])
+        # Detail provenance/cache state is retained in SQLite, but is not notice content.
+        # URL/reference remain in the listing payload; scope remains in description.
+        payload.pop('detail_metadata', None)
+        payload.pop('detail_enriched', None)
+        content['source_payload'] = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
 
 
 def assess(row: dict, profile, now: datetime | None = None) -> dict:

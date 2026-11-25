@@ -180,6 +180,8 @@ def main(argv=None) -> int:
     try:
         ingest_source = ('sam' if args.sam_fixture else args.source or 'nyc') if args.command == 'ingest' else 'nyc'
         settings = load_settings(args.config, source=ingest_source)
+        if args.profile:
+            settings = replace(settings, profile=args.profile)
         if args.db:
             settings = replace(settings, db=args.db)
         if args.command == 'web':

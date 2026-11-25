@@ -1052,3 +1052,10 @@ can be retried on the next run; successful details refresh after the configured 
 or a changed reference/URL. Publication caps still limit candidates; sparse,
 unknown-status notices stay for manual investigation. See
 [Milestone 7.4 validation and limitations](docs/milestone-7.4.md).
+
+Detail reads make one HTTP attempt per selected notice, with no internal retries;
+all redirects are refused before following them. Listing transport is unchanged.
+Parser-version changes invalidate detail caches. Retrieval/cache provenance stays
+stored but is excluded from UNDP substantive assessment fingerprints; scope and
+listing changes still invalidate eligibility reviews. Existing UNDP reviews made
+with the previous fingerprint format require a one-time manual revalidation.

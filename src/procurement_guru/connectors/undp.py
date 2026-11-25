@@ -7,7 +7,7 @@ import json
 import re
 import time
 from urllib.parse import urljoin, urlsplit
-from urllib.request import urlopen
+from urllib.request import HTTPRedirectHandler, build_opener
 
 from procurement_guru.connectors.base import ConnectorError
 from procurement_guru.connectors.bulk import read_bulk
@@ -22,6 +22,7 @@ LIMITATIONS = ('Authorized listing snapshot; optional bounded detail enrichment,
                'Individual and corporate opportunities retained; international, US-based and remote eligibility unverified. '
                'Snapshot coverage does not establish complete historical coverage or current eligibility.')
 FIELDS = ('title', 'reference', 'office_country', 'procurement_method', 'deadline', 'published')
+DETAIL_PARSER_VERSION = 2
 
 
 class DetailParser(HTMLParser):
@@ -101,9 +102,18 @@ def parse_detail(payload):
     return description
 
 
-def fetch_html(url, settings, *, opener=urlopen, sleep=time.sleep):
-    """Authorized HTML reader with the shared retry/backoff policy."""
-    return read_bulk(settings, url, opener=opener, sleep=sleep)
+class NoDetailRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # Fail closed, including same-host redirects: each selected notice gets one
+        # HTTP attempt, and no destination can escape the validated listing link.
+        raise ConnectorError('UNDP detail redirect refused; verify notice URL manually')
+
+
+def fetch_html(url, settings, *, opener=None, sleep=time.sleep):
+    """One HTTP attempt per selected notice, without redirect traversal."""
+    if opener is None:
+        opener = build_opener(NoDetailRedirects()).open
+    return read_bulk(replace(settings, retries=0), url, opener=opener, sleep=sleep)
 
 
 def classify(record):
@@ -249,7 +259,12 @@ class UNDPConnector:
                 continue
             # Select using listing signals, so stale enriched text cannot hide a candidate.
             listing = {k: v for k, v in record.items() if k != 'description'}
-            assessment = assess(vars(self.normalize(listing, now.isoformat())), profile, now)
+            try:
+                normalized = self.normalize(listing, now.isoformat())
+            except (ValueError, TypeError, KeyError):
+                # The ingestion loop owns per-record rejection counts and diagnostics.
+                continue
+            assessment = assess(vars(normalized), profile, now)
             if assessment['status'] != 'open' or not (
                     assessment['relevance'] in {'HIGH RELEVANCE', 'MODERATE RELEVANCE'} or
                     assessment['investigation_priority'] in {'scope_check', 'metadata_check'}):
@@ -261,7 +276,9 @@ class UNDPConnector:
             except (ValueError, TypeError):
                 fresh = False
             # A changed detail URL or procurement reference requires a fresh read.
-            if fresh and metadata.get('url') == record['detail_url'] and metadata.get('reference') == record.get('reference'):
+            if (fresh and metadata.get('url') == record['detail_url']
+                    and metadata.get('reference') == record.get('reference')
+                    and metadata.get('parser_version') == DETAIL_PARSER_VERSION):
                 self.metadata['detail_cached'] += 1
                 continue
             candidates.append((assessment['technical_score'], record['id'], record))
@@ -271,7 +288,7 @@ class UNDPConnector:
                 time.sleep(self.settings.detail_request_interval)
             self.metadata['detail_requested'] += 1
             try:
-                # Same bounded transport/retries as the listing; no link traversal.
+                # Detail transport makes one attempt; listing retry policy is unchanged.
                 payload, metadata = self.detail_reader(record['detail_url'], self.settings)
                 description = parse_detail(payload)
             except Exception as exc:
@@ -283,7 +300,7 @@ class UNDPConnector:
                 continue
             record.update(description=description, detail_enriched=True,
                 detail_metadata={**metadata, 'url': record['detail_url'],
-                                 'retrieved_at': now.isoformat(), 'reference': record.get('reference'), 'parser_version': 2})
+                                 'retrieved_at': now.isoformat(), 'reference': record.get('reference'), 'parser_version': DETAIL_PARSER_VERSION})
             self.metadata['detail_enriched'] += 1
 
     def records(self):

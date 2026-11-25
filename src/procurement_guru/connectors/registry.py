@@ -59,7 +59,13 @@ SOURCE_INFO['world_bank'] = dict(description='World Bank — official procuremen
     ready='Ready; public API, no key required', limitations=WB_LIMITATIONS, endpoint=WB_ENDPOINT,
     documentation=WB_DOCS, schema_validated_on=WB_VALIDATED, access='official public JSON API',
     credential='none; notice-specific eligibility remains unverified', live_validation=f'successful {WB_VALIDATED}')
-LIVE_SOURCES = ('nyc', 'sam', *[n for n in SOCRATA_DATASETS if n != 'nyc'], 'nyscr', 'passport', 'world_bank')
+from procurement_guru.connectors.undp import ENDPOINT as UNDP_ENDPOINT, LIMITATIONS as UNDP_LIMITATIONS, VALIDATED_ON as UNDP_VALIDATED
+SOURCE_INFO['undp'] = dict(description='UNDP — authorized procurement notices listing HTML',
+    ready='Ready; authorized listing-only snapshot, no key required', limitations=UNDP_LIMITATIONS,
+    endpoint=UNDP_ENDPOINT, schema_validated_on=UNDP_VALIDATED,
+    access='authorized public listing HTML; one request per run; never follow detail/document links',
+    credential='none; eligibility remains unverified', live_validation=f'successful {UNDP_VALIDATED}')
+LIVE_SOURCES = ('nyc', 'sam', *[n for n in SOCRATA_DATASETS if n != 'nyc'], 'nyscr', 'passport', 'world_bank', 'undp')
 
 
 # Optional subclass factories preserve source-specific normalization/injection.
@@ -67,6 +73,9 @@ SOCRATA_CONNECTORS = {'nyc': NYCConnector}
 
 
 def create_connector(name, settings):
+    if name == 'undp':
+        from procurement_guru.connectors.undp import UNDPConnector
+        return UNDPConnector(settings)
     if name == 'world_bank':
         from procurement_guru.connectors.world_bank import WorldBankConnector
         return WorldBankConnector(settings)

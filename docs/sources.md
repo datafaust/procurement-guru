@@ -614,3 +614,24 @@ notices behind awards. Disappearance is not closure. No new cross-source merge
 heuristic, document fetching, translation, eligibility inference or price extraction
 was added. Budgets remain not stated unless separately verified. US-based firms,
 remote work and individual-consultant eligibility are never inferred from Bank funding.
+
+## UNDP procurement notices
+
+Validated **2026-11-25** under an explicit user-granted authorization for
+listing-only HTML collection. Source key: `undp`; disabled by default for browser
+refresh. [Portal](https://procurement-notices.undp.org/) listing rows are read with
+the standard library HTML parser. No API, RSS, detail page, document or attachment
+was requested; listing links are validated against `view_negotiation.cfm?nego_id=`
+and `view_notice.cfm?notice_id=` only and are never followed.
+
+- Rows expose title, procurement reference, office/country, procurement method,
+  deadline and publication date. The legacy notice and negotiation ID spaces are
+  independent; `notice_id` rows are stored as `notice:<id>` to avoid collisions.
+- `nego_id` detail URLs are the identity links. Missing descriptions and
+  unverified international/US-based/remote eligibility are flagged in warnings.
+- Deadlines labeled `(New York time)` keep that zone; unlabeled times are
+  unknown-zone dates; date-only values stay date-precision.
+- Publication window and cap can omit older open notices and amendments; an empty
+  or changed listing fails visibly rather than asserting no opportunities.
+- Snapshot coverage does not establish complete historical coverage or current
+  eligibility; individual-versus-firm consulting conditions need manual review.

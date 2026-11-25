@@ -51,6 +51,9 @@ def render_report(db, profile, limit=10, now=None, source=None) -> str:
     if any(s['source'] == 'world_bank' for s in stats['sources']) and source in {None, 'world_bank'}:
         from procurement_guru.connectors.world_bank import LIMITATIONS
         lines.append('- World Bank coverage: ' + LIMITATIONS)
+    if any(s['source'] == 'undp' for s in stats['sources']) and source in {None, 'undp'}:
+        from procurement_guru.connectors.undp import LIMITATIONS
+        lines.append('- UNDP coverage: ' + LIMITATIONS)
     if any(s['source'] == 'nyc' for s in stats['sources']) and source in {None, 'nyc'}:
         lines += ['- NYC coverage: publication lookbacks may miss amendments; API record links may lack solicitation packages; floating deadlines assume NYC time.']
     if any(s['source'] == 'nyscr' for s in stats['sources']) and source in {None, 'nyscr'}:

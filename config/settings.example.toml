@@ -63,3 +63,8 @@ enabled = false # Opt in to international notices for browser Refresh and Assess
 days = 30       # Inclusive UTC publication-date window; not a deadline filter.
 limit = 100
 page_size = 100  # Connector caps each API page at 100; no API key required.
+
+[undp]
+enabled = false # Opt in to authorized listing-only snapshots for browser Refresh and Assess.
+days = 30       # Inclusive publication-date window; undated listings stay for review.
+limit = 100

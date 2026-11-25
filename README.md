@@ -986,3 +986,32 @@ vocabulary. Custom profiles need these terms merged manually; reassess after cha
 profiles. Scoring arithmetic is unchanged. Operational data was not modified during
 validation. See [validation and lead review](docs/milestone-7.2.md) and
 [source details](docs/sources.md#world-bank-procurement-notices).
+
+## Milestone 7.3: UNDP procurement notices
+
+`undp` collects the [official procurement notices listing](https://procurement-notices.undp.org/)
+under a granted listing-only authorization: one bounded HTTP request per run,
+standard-library HTML parsing, no detail pages, documents or attachments. Listing
+links are validated and never followed. No API key, schema change or new dependency.
+Browser refresh is opt-in: add `[undp]` with `enabled = true`, `days = 30` and
+`limit = 100` to your TOML configuration and launch with `--config` as usual.
+
+Try it in a separate database first:
+
+```bash
+procurement-guru --db /tmp/qtb-undp.sqlite3 ingest --source undp --days 30 --limit 50
+procurement-guru --db /tmp/qtb-undp.sqlite3 assess --source undp
+procurement-guru --db /tmp/qtb-undp.sqlite3 report --source undp --output-dir /tmp/qtb-undp-reports
+```
+
+`--days` bounds the inclusive publication window (undated rows stay for review);
+`--limit` caps records. Rows keep title, procurement reference, office/country,
+method, deadline and publication date; individual and corporate consulting notices
+are retained with explicit warnings for missing descriptions and unverified
+international/US-based/remote eligibility. Deadlines labeled `(New York time)` keep
+that zone; unlabeled times stay unknown-zone dates. Legacy `notice_id` rows are
+namespaced as `notice:<id>` to avoid ID collisions. An empty or changed listing
+fails visibly instead of reporting zero opportunities. Publication windows and caps
+can omit older open notices and amendments; status and eligibility always require
+manual review. See [docs/milestone-7.3.md](docs/milestone-7.3.md) and
+[source details](docs/sources.md#undp-procurement-notices).

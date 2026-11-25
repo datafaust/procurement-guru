@@ -126,6 +126,8 @@ def load_settings(path: str | None = None, *, source: str = 'nyc') -> Settings:
     options = dict(data.get(source, {}))
     if source == 'world_bank':
         options.setdefault('enabled', False)
+    if source == 'undp':
+        options.setdefault('enabled', False)
     from procurement_guru.connectors.registry import SOCRATA_DATASETS
     if source in SOCRATA_DATASETS:
         options.setdefault('enabled', SOCRATA_DATASETS[source].enabled_by_default)

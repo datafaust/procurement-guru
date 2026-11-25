@@ -987,12 +987,12 @@ profiles. Scoring arithmetic is unchanged. Operational data was not modified dur
 validation. See [validation and lead review](docs/milestone-7.2.md) and
 [source details](docs/sources.md#world-bank-procurement-notices).
 
-## Milestone 7.3: UNDP procurement notices
+## Milestones 7.3–7.4: UNDP procurement notices
 
 `undp` collects the [official procurement notices listing](https://procurement-notices.undp.org/)
 under a granted listing-only authorization: one bounded HTTP request per run,
-standard-library HTML parsing, no detail pages, documents or attachments. Listing
-links are validated and never followed. No API key, schema change or new dependency.
+standard-library HTML parsing. Detail retrieval defaults to disabled; documents
+and attachments are never fetched. Listing links are validated. No API key, schema change or new dependency.
 Browser refresh is opt-in: add `[undp]` with `enabled = true`, `days = 30` and
 `limit = 100` to your TOML configuration and launch with `--config` as usual.
 
@@ -1015,3 +1015,40 @@ fails visibly instead of reporting zero opportunities. Publication windows and c
 can omit older open notices and amendments; status and eligibility always require
 manual review. See [docs/milestone-7.3.md](docs/milestone-7.3.md) and
 [source details](docs/sources.md#undp-procurement-notices).
+
+Selective detail enrichment (Stage 2 / Milestone 7.4) reuses existing relevance and
+sparse-evidence investigation signals, fetching only promising **open** notices.
+It extracts Introduction/Description content, retaining listing identifiers and
+metadata. Successful details carry URL, retrieval time and transport provenance in
+the source payload. Listing-only refreshes and failed detail refreshes preserve
+saved descriptions and human reviews; changed scope triggers existing reassessment.
+
+**Access limitation:** the 2026-11-25 check returned HTTP 200 for `robots.txt` with
+`Disallow: /`. [UNDP terms](https://www.undp.org/copyright-terms-use) describe
+non-commercial automated access and restrict reuse. Existing listing authorization
+does not itself establish detail permission. Keep `detail_limit = 0` unless your
+authorization covers automated detail access and these restrictions. No attachments,
+login, browser automation or access-control bypass is implemented.
+
+When authorized, configure the existing `[undp]` section (browser Refresh and Assess
+uses the same settings without UI changes):
+
+```toml
+[undp]
+enabled = true
+days = 30
+limit = 100
+detail_limit = 0             # Set 1–50 only within authorized access conditions.
+detail_request_interval = 1  # Delay between attempts, including failures; 0–60 seconds.
+detail_refresh_days = 7      # Successful-detail cache age; 1–365 days.
+```
+
+CLI overrides are `ingest --source undp --detail-limit N --detail-interval SECONDS`;
+`--detail-limit 0` explicitly disables retrieval. Use a temporary `--db` first.
+Dry-run can retrieve configured details but writes neither records nor cache.
+Failed requests count toward the cap; failures and cache hits appear in source-run
+metadata. Individual failures leave listing ingestion successful. Failed details
+can be retried on the next run; successful details refresh after the configured age
+or a changed reference/URL. Publication caps still limit candidates; sparse,
+unknown-status notices stay for manual investigation. See
+[Milestone 7.4 validation and limitations](docs/milestone-7.4.md).

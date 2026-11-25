@@ -15,7 +15,11 @@ def ingest(db: Database | None, connector: Connector, *, dry_run: bool = False) 
                   rejected=0, errors=[], dry_run=dry_run)
     run_id = db.start_run(connector.name, connector.metadata) if not dry_run else None
     try:
-        for record in connector.records():
+        records = connector.records()
+        if connector.name == 'undp':
+            records = list(records)
+            connector.enrich(records, db=None if dry_run else db)
+        for record in records:
             result['fetched'] += 1
             try:
                 opportunity = connector.normalize(redact_credentials(record), utc_now())
@@ -28,6 +32,10 @@ def ingest(db: Database | None, connector: Connector, *, dry_run: bool = False) 
                 continue
             if not dry_run:
                 result[db.upsert(opportunity)] += 1
+        if not dry_run and connector.name == 'undp' and connector.metadata.get('detail_enriched'):
+            from procurement_guru.operations import assess_pending
+            from procurement_guru.profile import load_profile
+            result['assessment'] = assess_pending(db, load_profile(connector.settings.profile), source='undp')
     except (ConnectorError, OSError, sqlite3.Error) as exc:
         message = redact_credentials(str(exc))
         result['errors'].append(message)

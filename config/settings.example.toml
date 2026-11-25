@@ -65,6 +65,9 @@ limit = 100
 page_size = 100  # Connector caps each API page at 100; no API key required.
 
 [undp]
-enabled = false # Opt in to authorized listing-only snapshots for browser Refresh and Assess.
+enabled = false # Opt in to authorized listing snapshots for browser Refresh and Assess.
 days = 30       # Inclusive publication-date window; undated listings stay for review.
 limit = 100
+detail_limit = 0            # Disabled; requires authorization covering automated details despite robots restrictions.
+detail_request_interval = 1 # Seconds between attempts, including failures.
+detail_refresh_days = 7     # Reuse successful details until this age (1–365 days).

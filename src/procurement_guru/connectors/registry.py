@@ -61,7 +61,7 @@ SOURCE_INFO['world_bank'] = dict(description='World Bank — official procuremen
     credential='none; notice-specific eligibility remains unverified', live_validation=f'successful {WB_VALIDATED}')
 from procurement_guru.connectors.undp import ENDPOINT as UNDP_ENDPOINT, LIMITATIONS as UNDP_LIMITATIONS, VALIDATED_ON as UNDP_VALIDATED
 SOURCE_INFO['undp'] = dict(description='UNDP — authorized procurement notices listing HTML',
-    ready='Ready; authorized listing-only snapshot, no key required', limitations=UNDP_LIMITATIONS,
+    ready='Ready; authorized listing snapshot; details opt-in, no key required', limitations=UNDP_LIMITATIONS,
     endpoint=UNDP_ENDPOINT, schema_validated_on=UNDP_VALIDATED,
     access='authorized public listing HTML; one request per run; never follow detail/document links',
     credential='none; eligibility remains unverified', live_validation=f'successful {UNDP_VALIDATED}')

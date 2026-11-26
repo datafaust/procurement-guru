@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 
+from procurement_guru.db import SUGGESTION_EXCLUDED_STATES
 from procurement_guru.assessment import BID_TYPES, DISQUALIFIED, MANUAL, stale
 from procurement_guru.connectors.registry import SOCRATA_DATASETS
 from procurement_guru.normalize import safe_url
@@ -97,7 +98,7 @@ def render_report(db, profile, limit=10, now=None, source=None) -> str:
                 'Sparse evidence: investigate scope (not qualified leads)': []}
     excluded_reviews = 0
     for row, a in current:
-        if row['review_state'] in {'skip', 'submitted', 'won', 'lost'}:
+        if row['review_state'] in SUGGESTION_EXCLUDED_STATES:
             excluded_reviews += 1
             continue
         if a['technical_score'] < profile.data['thresholds']['moderate']:

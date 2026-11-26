@@ -8,6 +8,7 @@ from decimal import Decimal, InvalidOperation
 import json
 
 from procurement_guru.assessment import assess, stale
+from procurement_guru.db import SUGGESTION_EXCLUDED_STATES
 from procurement_guru.connectors.checkbook import text
 
 CAUTION = ('Funded contractor prospects, not active solicitations. An award or recorded subcontract '
@@ -52,6 +53,8 @@ def subcontracting_leads(db, profile, limit=20, now=None):
     now = now or datetime.now(timezone.utc)
     groups = {}
     for row in db.all('checkbook'):
+        if row['review_state'] in SUGGESTION_EXCLUDED_STATES:
+            continue
         # The normalized record is authoritative across Explorer, assessment and Leads.
         payload = json.loads(row['source_payload'])
         facts = award_facts(payload)

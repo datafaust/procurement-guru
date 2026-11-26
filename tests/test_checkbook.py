@@ -231,3 +231,24 @@ def test_checkbook_historical_winner_repaired_on_refresh():
         assert json.loads(row['source_payload'])['prime_contract_version'] == '2'
         assert row['retrieved_at'] == '2026-11-23T12:00:00+00:00'
         assert row['title'] == ROWS[1]['prime_contract_purpose']
+
+
+@pytest.mark.parametrize('state', ['skip', 'submitted', 'won', 'lost'])
+def test_leads_respect_report_review_exclusions(state):
+    profile = load_profile()
+    with Database(':memory:') as db:
+        ingest(db, connector([ROWS[1]]))
+        db.save_assessment(1, assess(db.get(1), profile, NOW))
+        assert subcontracting_leads(db, profile, now=NOW)
+        db.save_review(1, state, 'reviewer decision', 'no outreach')
+        before = db.stats()['observations']
+        assert ingest(db, connector([ROWS[1]]))['unchanged'] == 1
+        assert subcontracting_leads(db, profile, now=NOW) == []
+        report = render_report(db, profile, now=NOW, source='checkbook')
+        assert 'Example Analytics LLC' not in report
+        assert ROWS[1]['prime_contract_id'] not in report
+        assert db.get(1)['review_state'] == state
+        assert db.get(1)['notes'] == 'reviewer decision'
+        assert db.get(1)['next_action'] == 'no outreach'
+        assert db.stats()['observations'] == before
+        assert db.assessment(1) is not None

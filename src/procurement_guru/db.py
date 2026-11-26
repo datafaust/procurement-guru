@@ -5,6 +5,7 @@ from dataclasses import asdict
 from pathlib import Path
 from procurement_guru.models import Opportunity, utc_now
 
+SUGGESTION_EXCLUDED_STATES = frozenset({'skip', 'submitted', 'won', 'lost'})
 SCHEMA_VERSION = 3
 REVIEW_STATES = {
     'new': 'New', 'investigating': 'Investigating', 'shortlisted': 'Shortlisted',

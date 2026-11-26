@@ -83,3 +83,7 @@ operational database rewrite is performed.
 Explorer, assessments, reports and Leads use this same normalized record. Leads
 checks the persisted assessment against that record, including its full grouped
 payload, so a current assessment is reused rather than recalculated on reads.
+
+Leads applies the same `skip`/`submitted`/`won`/`lost` suggestion exclusions as
+the daily report. This affects suggestions only; imported evidence, assessments
+and human notes/actions remain available in the contract record.

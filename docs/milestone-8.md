@@ -67,3 +67,19 @@ entries limit qualification. Values are never summed across versions, sub-vendor
 master agreements or releases. Highest observed versions drive the leads view;
 subcontract observations can be historical. No funding availability is inferred.
 Stop feature development here and manually qualify the two current prospects.
+
+### PR #2 review remediation
+
+Checkbook upserts now resolve the highest observed numeric amendment before
+updating normalized fields. Within a version, the latest distinct observation
+wins (import order breaks timestamp ties); missing/non-numeric versions rank
+below numeric versions. Older observations retain their original payloads and
+retrieval timestamps. Identical payloads are not appended again, including
+out-of-order repeats. `last_seen_at` tracks refreshes separately from the
+winning observation's `retrieved_at`. Existing inconsistent normalized rows are
+repaired on their next import from retained observation history; no automatic
+operational database rewrite is performed.
+
+Explorer, assessments, reports and Leads use this same normalized record. Leads
+checks the persisted assessment against that record, including its full grouped
+payload, so a current assessment is reused rather than recalculated on reads.

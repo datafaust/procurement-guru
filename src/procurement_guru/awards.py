@@ -28,13 +28,6 @@ def money(value):
         return None
 
 
-def version(row):
-    try:
-        return int(row.get('prime_contract_version', ''))
-    except (ValueError, TypeError):
-        return -1
-
-
 def award_facts(payload):
     """Checkbook adapter; future sources can emit the same compact fact shape."""
     return dict(contract_id=text(payload.get('prime_contract_id')),
@@ -59,22 +52,16 @@ def subcontracting_leads(db, profile, limit=20, now=None):
     now = now or datetime.now(timezone.utc)
     groups = {}
     for row in db.all('checkbook'):
-        # Use highest published amendment version; never add repeated transaction amounts.
+        # The normalized record is authoritative across Explorer, assessment and Leads.
+        payload = json.loads(row['source_payload'])
+        facts = award_facts(payload)
         observations = [json.loads(o[0]) for o in db.connection.execute(
             'SELECT source_payload FROM observations WHERE opportunity_id=? ORDER BY id', (row['id'],))]
-        if not observations:
-            observations = [json.loads(row['source_payload'])]
-        observations = [transaction for p in observations for transaction in p.get('_transactions',[p])]
-        highest = max(version(p) for p in observations)
-        latest = [p for p in observations if version(p) == highest]
-        payload = latest[-1]
-        facts = award_facts(payload)
-        evidence_row = {**row, 'title':facts['purpose'] or facts['contract_id'],
-                        'description':facts['purpose'] or '',
-                        'source_payload':json.dumps(payload,sort_keys=True,ensure_ascii=False)}
+        transactions = [t for p in observations or [payload] for t in p.get('_transactions', [p])]
+        latest = [p for p in transactions if p.get('prime_contract_version') == payload.get('prime_contract_version')]
         a = db.assessment(row['id'])
-        if not a or stale(a,evidence_row,profile,now):
-            a = assess(evidence_row,profile,now)  # Read-only projection; no scoring changes.
+        if not a or stale(a,row,profile,now):
+            a = assess(row,profile,now)  # Read-only fallback; current persisted assessments are reused.
         if not a['positive_matches'] or a['technical_score'] <= 0:
             continue
         subcontracts = {}

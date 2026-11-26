@@ -27,6 +27,14 @@ def text(value):
     return None if value in {None, '', '-', 'N/A'} else value
 
 
+def version(row):
+    """Unknown amendment versions rank below published numeric versions."""
+    try:
+        return int(row.get('prime_contract_version', ''))
+    except (ValueError, TypeError):
+        return -1
+
+
 def parse_response(data):
     if b'<!DOCTYPE' in data.upper() or b'<!ENTITY' in data.upper():
         raise ConnectorError('Checkbook XML entities/DTD are not supported')
@@ -125,11 +133,6 @@ class CheckbookConnector:
             # Malformed rows are rejected by the normal pipeline validator.
             grouped.setdefault(contract_id, []).append(row)
         for rows in grouped.values():
-            def version(row):
-                try:
-                    return int(row.get('prime_contract_version', ''))
-                except (ValueError, TypeError):
-                    return -1
             # Deterministic ties and transaction ordering make repeated imports unchanged.
             rows.sort(key=lambda r:(version(r),json.dumps(r,sort_keys=True)))
             yield {**rows[-1], '_transactions':rows}
@@ -164,18 +167,22 @@ class CheckbookConnector:
         self.metadata['limit_reached'] = True
 
     def normalize(self, record, retrieved_at):
-        if not isinstance(record,dict):
-            raise ValueError('contract must be an object')
-        contract_id = text(record.get('prime_contract_id'))
-        if not contract_id:
-            raise ValueError('missing prime contract ID')
-        purpose = text(record.get('prime_contract_purpose'))
-        # Raw rows stay in observation history; the lead view resolves versions without adding values.
-        result = normalize_record(dict(source_record_id=contract_id, solicitation_id=contract_id,
-            title=purpose or contract_id, description=purpose or '',
-            agency=record.get('prime_contracting_agency'), opportunity_type='award',
-            published_at=text(record.get('prime_contract_registration_date')), location='NYC',
-            notice_url='https://www.checkbooknyc.com/smart_search/citywide?' + urlencode({'search_term':contract_id})),
-            self.name,retrieved_at)
-        return replace(result, source_payload=json.dumps(record,sort_keys=True,ensure_ascii=False),
-                       warnings=json.dumps([LIMITATIONS]))
+        return normalize_contract(record, retrieved_at)
+
+
+def normalize_contract(record, retrieved_at):
+    if not isinstance(record,dict):
+        raise ValueError('contract must be an object')
+    contract_id = text(record.get('prime_contract_id'))
+    if not contract_id:
+        raise ValueError('missing prime contract ID')
+    purpose = text(record.get('prime_contract_purpose'))
+    # Raw rows stay in observation history; persistence resolves versions without adding values.
+    result = normalize_record(dict(source_record_id=contract_id, solicitation_id=contract_id,
+        title=purpose or contract_id, description=purpose or '',
+        agency=record.get('prime_contracting_agency'), opportunity_type='award',
+        published_at=text(record.get('prime_contract_registration_date')), location='NYC',
+        notice_url='https://www.checkbooknyc.com/smart_search/citywide?' + urlencode({'search_term':contract_id})),
+        'checkbook',retrieved_at)
+    return replace(result, source_payload=json.dumps(record,sort_keys=True,ensure_ascii=False),
+                   warnings=json.dumps([LIMITATIONS]))

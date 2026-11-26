@@ -170,3 +170,64 @@ def test_transport_retry_and_request():
     total,rows=fetch_xml(b'<request/>',CheckbookSettings(),opener=opener,sleep=delays.append)
     assert total==5 and len(rows)==5 and delays==[2]
     assert calls[0].get_method()=='POST'
+
+
+@pytest.mark.parametrize('older_version', ['1', '', 'not published'])
+def test_authoritative_normalization_assessment_and_provenance(older_version, monkeypatch):
+    from procurement_guru.assessment import content_fingerprint, stale
+    from procurement_guru.explorer import Explorer
+
+    profile = load_profile()
+    c = connector()
+    newer = {**ROWS[1], 'prime_contract_purpose': 'Python ETL data engineering',
+             'prime_contract_registration_date': '2026-11-02'}
+    older = {**ROWS[0], 'prime_contract_version': older_version,
+             'prime_contract_purpose': 'Hardware equipment only'}
+    first_seen = '2026-11-23T12:00:00+00:00'
+    later_seen = '2026-11-24T12:00:00+00:00'
+    with Database(':memory:') as db:
+        db.upsert(c.normalize(newer, first_seen))
+        db.save_review(1, 'seek_subcontracting', 'keep notes', 'check scope')
+        original = db.get(1)
+        a = assess(original, profile, NOW)
+        db.save_assessment(1, a)
+        assert db.upsert(c.normalize(older, later_seen)) == 'updated'
+        row = db.get(1)
+        assert row['title'] == newer['prime_contract_purpose']
+        assert row['published_at'] == original['published_at']
+        assert row['retrieved_at'] == first_seen and row['last_seen_at'] == later_seen
+        assert row['notes'] == 'keep notes' and row['next_action'] == 'check scope'
+        assert content_fingerprint(row) == a['content_fingerprint']
+        assert not stale(db.assessment(1), row, profile, NOW)
+        assert Explorer(db, profile, NOW).describe(row, a)['freshness'] == 'current'
+        def unexpected_assessment(*args, **kwargs):
+            pytest.fail('Current persisted assessment should be reused')
+        monkeypatch.setattr('procurement_guru.awards.assess', unexpected_assessment)
+        lead = subcontracting_leads(db, profile, now=NOW)[0]['contracts'][0]
+        assert lead['contract_version'] == '2' and lead['purpose'] == row['title']
+        assert lead['retrieved_at'] == first_seen
+        assert lead['technical_score'] == a['technical_score']
+        for payload in (older, newer):
+            assert db.upsert(c.normalize(payload, NOW.isoformat())) == 'unchanged'
+        observations = db.connection.execute(
+            'SELECT retrieved_at,source_payload FROM observations ORDER BY id').fetchall()
+        assert [(o[0], json.loads(o[1])) for o in observations] == [(first_seen, newer), (later_seen, older)]
+        assert db.get(1)['review_state'] == 'seek_subcontracting'
+        report = render_report(db, profile, now=NOW, source='checkbook')
+        assert newer['prime_contract_purpose'] in report and older['prime_contract_purpose'] not in report
+
+
+def test_checkbook_historical_winner_repaired_on_refresh():
+    c = connector()
+    with Database(':memory:') as db:
+        db.upsert(c.normalize(ROWS[1], '2026-11-23T12:00:00+00:00'))
+        # Simulate a pre-fix out-of-order import without modifying a real database.
+        old = c.normalize(ROWS[0], '2026-11-24T12:00:00+00:00')
+        db.connection.execute('UPDATE opportunities SET source_payload=?,title=?',
+                              (old.source_payload, 'legacy stale title'))
+        db.connection.commit()
+        db.upsert(old)
+        row = db.get(1)
+        assert json.loads(row['source_payload'])['prime_contract_version'] == '2'
+        assert row['retrieved_at'] == '2026-11-23T12:00:00+00:00'
+        assert row['title'] == ROWS[1]['prime_contract_purpose']

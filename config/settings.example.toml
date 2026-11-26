@@ -71,3 +71,23 @@ limit = 100
 detail_limit = 0            # Disabled; requires authorization covering automated details despite robots restrictions.
 detail_request_interval = 1 # Seconds between attempts, including failures.
 detail_refresh_days = 7     # Reuse successful details until this age (1–365 days).
+
+# Award intelligence only; opt in to browser refresh after reviewing coverage.
+[checkbook]
+enabled = false
+days = 365
+limit = 100
+page_size = 50
+timeout = 60
+request_interval = 1.0
+# Server-side filters (AND); no undocumented vendor-name API parameter.
+# purpose = "data"                 # Description substring, up to 100 characters
+# agency_code = "858"
+# industry = "4"                   # Official reference code, not a service-fit finding
+# expense_category = "..."         # Official reference code
+# vendor_code = "0000000000"       # Can match prime or sub vendor
+# min_value = "10000.00"           # Current contract value, not spending/budget
+# max_value = "10000000.00"
+# registration_after = "2025-01-01" # Overrides days; inclusive
+# registration_before = "2026-11-25"
+# vendor_name = "Example"          # LOCAL substring; filters only the bounded API scan

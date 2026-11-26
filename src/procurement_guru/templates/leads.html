@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Subcontracting Leads{% endblock %}
+{% block content %}
+<h1>Subcontracting Leads</h1><p class="notice">{{ caution }}</p>
+<p>Up to 100 contractor groups, ordered by technical alignment, potentially ongoing performance and registration date. Review status and notes belong to each contract; use its review link to edit.</p>
+{% for group in groups %}
+<section class="panel"><h2>{{ group.contractor_name or 'Contractor not stated' }}</h2>
+<p>Vendor ID: {{ group.contractor_id or 'not stated' }} · {{ group.identity_confidence }}</p>
+{% for c in group.contracts %}
+<article><h3><a href="{{ url_for('opportunity', row_id=c.opportunity_id) }}">{{ c.contract_id }} — review contract</a></h3>
+<p>{{ c.agency }} · {{ c.purpose }}</p>
+<p>Technical alignment: {{ c.technical_score }}/100 · {{ c.relevance }}{% for match in c.alignment %} · {{ match.service_area }}: {{ match.terms|join(', ') }}{% endfor %}</p>
+<p>Current value: {{ c.contract_value or 'not stated' }} USD · Original value: {{ c.original_value or 'not stated' }} USD · Actual spent to date: {{ c.spending or 'not stated' }} USD. Published source amounts; never available budget.</p>
+<p>Performance: {{ c.performance_start or 'not stated' }} to {{ c.performance_end or 'not stated' }} · Potentially ongoing: {{ c.potentially_ongoing if c.potentially_ongoing is not none else 'unknown' }} · Registered: {{ c.registered_at or 'not stated' }} · Status: {{ c.contract_status }}</p>
+<p>Version: {{ c.contract_version or 'not stated' }} · Parent: {{ c.parent_contract_id or 'not stated' }} · Subcontract indicator: {{ c.subcontract_indicator or 'not stated' }}</p>
+{% for sub in c.subcontracts %}<pre>{{ sub|tojson(indent=2) }}</pre>{% else %}<p>Subcontracting evidence: not stated.</p>{% endfor %}
+<p>Review: {{ c.review_state }} · Notes: {{ c.notes or 'not stated' }} · Next action: {{ c.next_action or 'Verify contractor identity, current scope and teaming fit manually' }}</p>
+<p><a href="{{ c.source_url }}" target="_blank" rel="noopener noreferrer">Official contract search</a> · Retrieved: {{ c.retrieved_at }}</p></article>
+{% endfor %}</section>
+{% else %}<p>No technically aligned contractor prospects in imported award evidence.</p>{% endfor %}
+{% endblock %}

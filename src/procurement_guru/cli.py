@@ -78,6 +78,9 @@ def parser() -> argparse.ArgumentParser:
     command.add_argument('--limit', type=positive, default=10, help='Maximum entries per report section')
     command.add_argument('--output-dir')
     command.add_argument('--source', choices=[*LIVE_SOURCES, 'fixture'])
+    command = commands.add_parser('leads', help='Group technically aligned award contractor prospects')
+    command.add_argument('--limit', type=positive, default=20)
+    command.add_argument('--format', choices=['json','markdown'], default='json')
     command = commands.add_parser('show', help='Show normalized notice, raw source evidence and human review')
     command.add_argument('id', type=positive)
     commands.add_parser('stats', help='Show counts, freshness and the ten latest source runs')
@@ -267,6 +270,13 @@ def main(argv=None) -> int:
                 profile = load_profile(args.profile or settings.profile)
                 path = write_report(db, profile, args.output_dir or settings.report_dir, args.limit, source=args.source)
                 emit({'report': str(path)})
+            elif args.command == 'leads':
+                from procurement_guru.awards import subcontracting_leads, render_leads, CAUTION
+                groups = subcontracting_leads(db,load_profile(args.profile or settings.profile),args.limit)
+                if args.format == 'markdown':
+                    print(redact_credentials(render_leads(groups)))
+                else:
+                    emit({'caution':CAUTION,'contractors':groups})
             elif args.command == 'show':
                 row = db.get(args.id)
                 if row is None:

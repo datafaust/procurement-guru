@@ -687,3 +687,57 @@ All remain manual eligibility review. Earlier As-Salt platform `52066` scored
 0 → 0 and would not be automatically selected: a keyword-coverage limitation.
 No scoring changes were made. Full suite: **454 passed**. See
 [milestone-7.4.md](milestone-7.4.md) for five inspected records and validation scope.
+
+## Checkbook NYC — registered expense contract intelligence (Milestone 8)
+
+Validated **2026-11-25 America/New_York** (2026-11-26 UTC). Official
+[Contracts API documentation](https://www.checkbooknyc.com/contract-api),
+[API endpoint](https://www.checkbooknyc.com/api), and current Comptroller-owned
+[schema/examples](https://github.com/NYCComptroller/Checkbook/tree/master/source/web/modules/custom/checkbook_api/src).
+The documentation page returned an access challenge here; no bypass attempted.
+The published official repository provided the schema, verified with live API POSTs.
+Legacy repository clients mention keys; this live endpoint accepted anonymous XML.
+
+POST XML uses `type_of_data=Contracts`, `records_from` (one-based), `max_records`
+(up to 1000), and `search_criteria/criteria` entries containing `name`, `type`,
+`value` or range `start`/`end`. Direct tags such as `<status>` are unsupported.
+This connector fixes `status=registered`, `category=expense`, omits fiscal year,
+and reads default response columns. It excludes pending/revenue/other-entity data.
+`result_records/record_count` is the match count, not the current page length;
+`contract_transactions/transaction` contains rows. HTTP-200 XML failure statuses
+are errors. Reads use bounded timeouts/bytes, retry/backoff and Retry-After,
+page intervals, a scan cap and source-run checkpoints; offsets are not snapshots.
+A failed page prevents this bounded batch from being imported, preserving prior data.
+
+Schema-supported filters implemented: `registration_date` range (default `days`),
+`agency_code`, description `purpose`, `industry`, `expense_category`, `vendor_code`,
+and `current_amount` range. Registration range, purpose and offset pagination
+were live-tested; other filter combinations remain fixture/schema validated.
+The API also documents performance date ranges; response start/end dates are
+preserved, but acquisition currently uses registration dates. Vendor names are a
+local substring filter, not an invented Citywide API parameter. All filters AND.
+Reference code lists are linked from the official documentation.
+
+Stable identity: `prime_contract_id`; amendment `prime_contract_version`,
+`parent_contract_id`, document code, PIN/APT PIN/OCA and all remaining source
+fields survive in payload/history. Current/original contract amounts and prime
+spent-to-date remain distinct USD source amounts; no parent/child/transaction
+sums. Sub-vendor fields are included by the default supported response and retained
+without extra requests. Recorded arrangements may be historical; absence, “Not
+Required” and “No Data Entered” do not establish available or unavailable work.
+
+The documented/live response omits vendor codes. Group by source vendor identifier
+when supplied; otherwise group only exact, case-sensitive source names with an
+explicit provisional-identity warning. Missing names remain separate by contract.
+No fuzzy matching, contact discovery or outreach. Leads use the highest observed
+version and deduplicate subcontract references; ordinary normalized records retain
+the latest bounded import, with observations preserving earlier source versions.
+No totals or claims of remaining budget. Registration lookbacks omit older ongoing
+contracts and caps truncate coverage. Official links use the published Citywide
+smart-search route and contract ID; they are search links, not verified detail pages.
+
+Live validation: 150 targeted rows (`data`: 100; `software`: 50), 142 distinct
+contracts; all assessed. Repeating the 100-row query produced 92 unchanged
+contracts, no inserts/updates, and preserved manual review. No operational database
+writes. Raw responses remain local, outside git; no redistribution license inferred.
+See [milestone-8.md](milestone-8.md) for the ten inspected contracts and prospects.

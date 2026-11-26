@@ -72,6 +72,47 @@ class Settings:
 
 
 @dataclass(frozen=True)
+class CheckbookSettings(Settings):
+    enabled: bool = False
+    registration_after: str | None = None
+    registration_before: str | None = None
+    agency_code: str | None = None
+    purpose: str | None = None
+    industry: str | None = None
+    expense_category: str | None = None
+    vendor_code: str | None = None
+    vendor_name: str | None = None  # Local substring filter; bounded API scan still applies.
+    min_value: str | None = None
+    max_value: str | None = None
+
+    def __post_init__(self):
+        super().__post_init__()
+        from datetime import date
+        from decimal import Decimal, InvalidOperation
+        for key, length in [('agency_code',4),('purpose',100),('industry',2),
+                            ('expense_category',4),('vendor_code',20),('vendor_name',200)]:
+            value = getattr(self,key)
+            if value is not None and (not isinstance(value,str) or not value.strip() or len(value)>length):
+                raise ValueError(f'invalid Checkbook {key}')
+        for key in ('registration_after','registration_before'):
+            value = getattr(self,key)
+            if value is not None:
+                date.fromisoformat(value)
+        amounts = []
+        for key in ('min_value','max_value'):
+            value = getattr(self,key)
+            try:
+                number = Decimal(str(value)) if value is not None else None
+                if number is not None and (not number.is_finite() or number < 0 or len(str(value))>18):
+                    raise ValueError(f'invalid Checkbook {key}')
+                amounts.append(number)
+            except InvalidOperation:
+                raise ValueError(f'invalid Checkbook {key}') from None
+        if all(a is not None for a in amounts) and amounts[0] > amounts[1]:
+            raise ValueError('Checkbook value range is reversed')
+
+
+@dataclass(frozen=True)
 class PASSPortSettings(Settings):
     enabled: bool = False
     bulk_file: str | None = None
@@ -149,7 +190,7 @@ def load_settings(path: str | None = None, *, source: str = 'nyc') -> Settings:
     from procurement_guru.connectors.registry import SOCRATA_DATASETS
     if source in SOCRATA_DATASETS:
         options.setdefault('enabled', SOCRATA_DATASETS[source].enabled_by_default)
-    cls = SAMSettings if source == 'sam' else NYSCRSettings if source == 'nyscr' else PASSPortSettings if source == 'passport' else UNDPSettings if source == 'undp' else Settings
+    cls = CheckbookSettings if source == 'checkbook' else SAMSettings if source == 'sam' else NYSCRSettings if source == 'nyscr' else PASSPortSettings if source == 'passport' else UNDPSettings if source == 'undp' else Settings
     return cls(db=os.environ.get('PROCUREMENT_GURU_DB') or
                     data.get('database', {}).get('path', Settings.db),
                     profile=os.environ.get('PROCUREMENT_GURU_PROFILE') or data.get('assessment', {}).get('profile'),

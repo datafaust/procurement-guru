@@ -60,7 +60,7 @@ def subcontract_evidence(db, row):
         payload = json.loads(observation['source_payload'])
         for transaction in payload.get('_transactions', [payload]):
             fields = {k:v for k,v in transaction.items() if k.startswith('sub_')}
-            if not any(text(v) for v in fields.values()):
+            if not _substantive_subcontract(fields):
                 continue
             prime_version = text(transaction.get('prime_contract_version'))
             # Names and even references alone cannot identify a unique observation.
@@ -75,6 +75,27 @@ def subcontract_evidence(db, row):
                 item['retrieval_timestamps'].append(timestamp)
             item['retrieved_at'] = min(item['retrieval_timestamps'])
     return list(evidence.values())
+
+
+def _substantive_subcontract(fields):
+    """Require identifying/scope/date facts or nonzero money, not default flags.
+
+    This gates the projection only: raw fields and the versioned evidence key
+    remain untouched. Missing vendor/reference IDs do not rule out evidence.
+    """
+    placeholders = {'', '-', '--', '–', '—', 'n/a', 'na', 'none', 'null', 'unknown', 'not stated'}
+    for key in ('sub_vendor', 'sub_vendor_code', 'sub_contract_reference_id',
+                'sub_contract_purpose', 'sub_contract_start_date', 'sub_contract_end_date',
+                'sub_contract_registration_date'):
+        value = text(fields.get(key))
+        if value and value.casefold() not in placeholders:
+            return True
+    for key in ('sub_contract_original_amount', 'sub_contract_current_amount',
+                'sub_vendor_paid_to_date'):
+        value = money(fields.get(key))
+        if value is not None and Decimal(value) != 0:
+            return True
+    return False
 
 
 def subcontracting_leads(db, profile, limit=20, now=None):

@@ -20,6 +20,7 @@ from procurement_guru.report import render_report
 NOW = datetime(2026,11,25,tzinfo=timezone.utc)
 FIXTURE = Path(__file__).parent/'fixtures/checkbook_sample.xml'
 TOTAL, ROWS = parse_response(FIXTURE.read_bytes())
+PLACEHOLDER_SUB = json.loads((FIXTURE.parent/'checkbook_placeholder_subcontract.json').read_text())
 
 
 def connector(rows=None, **options):
@@ -315,3 +316,93 @@ def test_referenced_subcontract_changes_and_repeated_evidence_are_preserved():
         assert original['retrieval_timestamps'] == [first, second]
         assert db.upsert(c.normalize(payload, NOW.isoformat())) == 'unchanged'
         assert subcontracting_leads(db, load_profile(), now=NOW)[0]['contracts'][0]['subcontracts'] == evidence
+
+
+@pytest.mark.parametrize('fields,expected', [
+    ({}, False),
+    (PLACEHOLDER_SUB, False),
+    ({**PLACEHOLDER_SUB, 'sub_contract_status': 'Approved', 'sub_vendor_mwbe': 'Yes'}, False),
+    ({**PLACEHOLDER_SUB, 'sub_vendor': ' n/a ', 'sub_contract_purpose': ' NULL ',
+      'sub_contract_reference_id': 'unknown', 'sub_contract_current_amount': '$0.00',
+      'sub_vendor_paid_to_date': '-0.00'}, False),
+    ({**PLACEHOLDER_SUB, 'sub_contract_current_amount': 'NaN',
+      'sub_vendor_paid_to_date': 'not published'}, False),
+    *[({**PLACEHOLDER_SUB, key: value}, True) for key, value in [
+        ('sub_vendor', 'Example Sub LLC'), ('sub_vendor_code', '123'),
+        ('sub_contract_reference_id', 'SUB1'), ('sub_contract_purpose', 'SQL analytics'),
+        ('sub_contract_start_date', '2026-01-01'), ('sub_contract_end_date', '2027-12-31'),
+        ('sub_contract_registration_date', '2026-11-01'),
+        ('sub_contract_original_amount', '100.00'), ('sub_contract_current_amount', '$1,000.00'),
+        ('sub_vendor_paid_to_date', '0.01'), ('sub_contract_current_amount', '-25.00'),
+    ]],
+])
+def test_subcontract_evidence_requires_substantive_facts(fields, expected):
+    # A prime's Yes indicator and status/default flags cannot create evidence.
+    prime = {k: v for k, v in ROWS[0].items() if not k.startswith('sub_')}
+    payload = {**prime, **fields}
+    with Database(':memory:') as db:
+        db.upsert(connector().normalize(payload, NOW.isoformat()))
+        evidence = subcontracting_leads(db, load_profile(), now=NOW)[0]['contracts'][0]['subcontracts']
+        assert bool(evidence) is expected
+        if expected:
+            assert {k: v for k, v in evidence[0].items() if k.startswith('sub_')} == fields
+        assert json.loads(db.get(1)['source_payload']) == payload
+
+
+def test_placeholder_filter_preserves_history_and_all_leads_projections(tmp_path, capsys):
+    from procurement_guru.cli import main
+    from procurement_guru.config import Settings
+    from procurement_guru.web import create_app
+
+    path = str(tmp_path/'evidence.sqlite3')
+    c, profile = connector(), load_profile()
+    first, second = '2026-11-23T12:00:00+00:00', '2026-11-24T12:00:00+00:00'
+    placeholder = {**ROWS[0], **PLACEHOLDER_SUB}
+    # No identity, but a real scope and payment: retain this historical evidence.
+    substantive = {**placeholder, 'sub_contract_purpose': 'Historical SQL integration',
+                   'sub_vendor_paid_to_date': '125.00'}
+    old = {**placeholder, '_transactions': [placeholder, substantive, substantive]}
+    latest = {**placeholder, 'prime_contract_version': '3', '_transactions': [placeholder]}
+    empty = {**placeholder, 'prime_contract_id': ROWS[-1]['prime_contract_id']}
+    with Database(path) as db:
+        db.upsert(c.normalize(old, first))
+        db.save_review(1, 'seek_subcontracting', 'retain review', 'verify history')
+        db.upsert(c.normalize(latest, second))
+        db.upsert(c.normalize(empty, second))
+        before = [tuple(r) for r in db.connection.execute('SELECT * FROM observations ORDER BY id')]
+        groups = subcontracting_leads(db, profile, now=NOW)
+        contracts = {v['contract_id']: v for v in groups[0]['contracts']}
+        evidence = contracts[placeholder['prime_contract_id']]['subcontracts']
+        assert len(evidence) == 1
+        assert evidence[0]['prime_contract_version'] == '1'
+        assert evidence[0]['retrieval_timestamps'] == [first]
+        assert evidence[0]['current_status'] == 'unknown'
+        assert contracts[empty['prime_contract_id']]['subcontracts'] == []
+        markdown = render_leads(groups)
+        report = render_report(db, profile, now=NOW, source='checkbook')
+        for output in (markdown, report):
+            assert 'recorded subcontract observations: 1' in output
+            assert 'recorded subcontract observations: 0; evidence: not stated' in output
+            assert 'Historical SQL integration' in output
+            assert 'sub\\_vendor\\_mwbe' in output  # Raw fields retained, Markdown escaped.
+        for payload, timestamp in ((old, first), (latest, second), (empty, second)):
+            assert db.upsert(c.normalize(payload, timestamp)) == 'unchanged'
+        assert [tuple(r) for r in db.connection.execute('SELECT * FROM observations ORDER BY id')] == before
+        assert [json.loads(r[3]) for r in before] == [old, latest, empty]
+        assert db.get(1)['notes'] == 'retain review'
+        assert db.get(1)['next_action'] == 'verify history'
+
+    assert main(['--db', path, 'leads']) == 0
+    cli = json.loads(capsys.readouterr().out)
+    assert cli['contractors'] == groups
+    assert main(['--db', path, 'leads', '--format', 'markdown']) == 0
+    assert capsys.readouterr().out.strip() == markdown.strip()
+    app = create_app(Settings(db=path))
+    app.testing = True
+    response = app.test_client().get('/subcontracting-leads')
+    assert response.status_code == 200
+    assert response.data.count(b'<pre>') == 1
+    assert b'Historical SQL integration' in response.data
+    assert b'Subcontracting evidence: not stated.' in response.data
+    with Database(path) as db:
+        assert [tuple(r) for r in db.connection.execute('SELECT * FROM observations ORDER BY id')] == before

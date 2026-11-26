@@ -89,7 +89,12 @@ the daily report. This affects suggestions only; imported evidence, assessments
 and human notes/actions remain available in the contract record.
 
 Subcontract evidence includes all retained prime versions, including evidence
-absent from later amendments. Distinct `sub_*` field sets within a prime version
+absent from later amendments. Leads excludes placeholder-only rows: a substantive
+vendor/name or reference, purpose, date, or nonzero published amount/payment is
+required; status and default flags alone do not establish an observation. Missing
+vendor names/references do not exclude otherwise substantive evidence. This filter
+is shared by CLI, browser and report projections; raw payloads and observation
+history remain unchanged. Distinct `sub_*` field sets within a prime version
 are preserved even when vendor names or references match. Identical field sets
 are shown once per version, with the original retrieval timestamp and all
 retained observation retrieval timestamps, contract/version and official source

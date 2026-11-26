@@ -149,6 +149,11 @@ def create_app(settings: Settings | None = None, profile_path=None, *, config_pa
                     following=page_url(result['page']+1) if result['page']<result['pages'] else None,
                     is_shortlist=shortlist)
 
+    @app.get('/subcontracting-leads')
+    def subcontracting_leads():
+        from procurement_guru.awards import subcontracting_leads as leads, CAUTION
+        return render('leads.html', groups=leads(g.db,g.profile,100), caution=CAUTION)
+
     @app.get('/opportunities')
     def opportunities():
         return render('opportunities.html', **list_context(filters()))

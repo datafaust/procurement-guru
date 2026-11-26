@@ -7,7 +7,7 @@
 </head>
 <body>
 <header class="site-header"><a class="brand" href="{{ url_for('dashboard') }}">Procurement <strong>Guru</strong><span>Queens Tech Bros LLC</span></a>
-<nav aria-label="Main navigation">{% for endpoint, label in [('dashboard','Dashboard'),('opportunities','Opportunities'),('shortlist','Shortlist'),('sources','Sources'),('operation_history','Operations'),('reports','Reports')] %}
+<nav aria-label="Main navigation">{% for endpoint, label in [('dashboard','Dashboard'),('opportunities','Opportunities'),('shortlist','Shortlist'),('subcontracting_leads','Subcontracting Leads'),('sources','Sources'),('operation_history','Operations'),('reports','Reports')] %}
 <a href="{{ url_for(endpoint) }}" {% if request.endpoint == endpoint or (request.endpoint == 'opportunity' and endpoint == 'opportunities') %}aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}</nav>
 <span class="local-label">LOCAL WORKSPACE</span></header>
 <div class="database">Database: <code>{{ database }}</code></div>

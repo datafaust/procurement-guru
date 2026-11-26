@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 
+from procurement_guru.db import SUGGESTION_EXCLUDED_STATES
 from procurement_guru.assessment import BID_TYPES, DISQUALIFIED, MANUAL, stale
 from procurement_guru.connectors.registry import SOCRATA_DATASETS
 from procurement_guru.normalize import safe_url
@@ -48,6 +49,9 @@ def render_report(db, profile, limit=10, now=None, source=None) -> str:
         lines += [f'- Active solicitations: {sum(a["classification"] in BID_TYPES and a["status"] == "open" for _, a in current)}; '
                   f'early-stage notices: {sum(a["classification"] in {"presolicitation", "sources_sought", "RFI", "special_notice"} for _, a in current)}; '
                   f'awards: {sum(a["classification"] == "award" for _, a in current)}.']
+    if any(s['source'] == 'checkbook' for s in stats['sources']) and source in {None, 'checkbook'}:
+        from procurement_guru.connectors.checkbook import LIMITATIONS
+        lines.append('- Checkbook coverage: ' + LIMITATIONS)
     if any(s['source'] == 'world_bank' for s in stats['sources']) and source in {None, 'world_bank'}:
         from procurement_guru.connectors.world_bank import LIMITATIONS
         lines.append('- World Bank coverage: ' + LIMITATIONS)
@@ -94,7 +98,7 @@ def render_report(db, profile, limit=10, now=None, source=None) -> str:
                 'Sparse evidence: investigate scope (not qualified leads)': []}
     excluded_reviews = 0
     for row, a in current:
-        if row['review_state'] in {'skip', 'submitted', 'won', 'lost'}:
+        if row['review_state'] in SUGGESTION_EXCLUDED_STATES:
             excluded_reviews += 1
             continue
         if a['technical_score'] < profile.data['thresholds']['moderate']:
@@ -172,6 +176,9 @@ def render_report(db, profile, limit=10, now=None, source=None) -> str:
                     lines.append(f'- Awardee / potential partner research: {md(awardee.get("name"))}; no subcontract availability established.')
             url = safe_url(row['notice_url'])
             lines.append(f'- [Original source](<{url.replace(chr(62), "%3E").replace(chr(60), "%3C")}>)' if url else '- Original source: not stated')
+    if source in {None,'checkbook'}:
+        from procurement_guru.awards import subcontracting_leads, render_leads
+        lines += ['', render_leads(subcontracting_leads(db,profile,limit,now))]
     lines += ['', '## Upcoming deadlines', '']
     upcoming = sorted(((r, a) for r, a in current if a['classification'] in BID_TYPES
                        and a['status'] == 'open' and a['eligibility'] != DISQUALIFIED and a['technical_score'] >= profile.data['thresholds']['moderate']

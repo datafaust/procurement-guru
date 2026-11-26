@@ -5,6 +5,7 @@ from dataclasses import asdict
 from pathlib import Path
 from procurement_guru.models import Opportunity, utc_now
 
+SUGGESTION_EXCLUDED_STATES = frozenset({'skip', 'submitted', 'won', 'lost'})
 SCHEMA_VERSION = 3
 REVIEW_STATES = {
     'new': 'New', 'investigating': 'Investigating', 'shortlisted': 'Shortlisted',
@@ -101,11 +102,27 @@ class Database:
         self.connection.close()
 
     def upsert(self, opportunity: Opportunity) -> str:
-        values = asdict(opportunity)
         with self.connection:
             old = self.connection.execute(
                 'SELECT * FROM opportunities WHERE source=? AND identity_key=?',
                 (opportunity.source, opportunity.identity_key)).fetchone()
+            observation = opportunity
+            observed = False
+            if old is not None and opportunity.source == 'checkbook':
+                from procurement_guru.connectors.checkbook import normalize_contract, version
+                history = [dict(row) for row in self.connection.execute(
+                    'SELECT source_payload,retrieved_at FROM observations WHERE opportunity_id=? ORDER BY id',
+                    (old['id'],))]
+                # Include legacy normalized state if observation history is absent.
+                if not history:
+                    history = [dict(old)]
+                observed = any(row['source_payload'] == opportunity.source_payload for row in history)
+                candidates = history if observed else [*history, asdict(opportunity)]
+                # Numeric amendment first, then latest observation within that version.
+                _, winner = max(enumerate(candidates), key=lambda item: (
+                    version(json.loads(item[1]['source_payload'])), item[1]['retrieved_at'], item[0]))
+                opportunity = normalize_contract(json.loads(winner['source_payload']), winner['retrieved_at'])
+            values = asdict(opportunity)
             if old is None:
                 values.update(first_seen_at=opportunity.retrieved_at, last_seen_at=opportunity.retrieved_at)
                 keys = ','.join(values)
@@ -119,14 +136,16 @@ class Database:
                 row_id = old['id']
                 outcome = 'updated' if old['source_payload'] != opportunity.source_payload else 'unchanged'
                 # Even an unchanged payload can gain corrected normalization on a later version.
-                values['last_seen_at'] = opportunity.retrieved_at
+                values['last_seen_at'] = max(old['last_seen_at'], observation.retrieved_at)
+                if opportunity.source == 'checkbook':
+                    outcome = 'unchanged' if observed else 'updated'
                 assignments = ','.join(f'{key}=?' for key in values)
                 self.connection.execute(f'UPDATE opportunities SET {assignments} WHERE id=?',
                                         (*values.values(), row_id))
             if outcome != 'unchanged':
                 self.connection.execute(
                     'INSERT INTO observations(opportunity_id,retrieved_at,source_payload) VALUES (?,?,?)',
-                    (row_id, opportunity.retrieved_at, opportunity.source_payload))
+                    (row_id, observation.retrieved_at, observation.source_payload))
         return outcome
 
     def start_run(self, source: str, metadata: dict) -> int:

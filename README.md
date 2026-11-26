@@ -1059,3 +1059,38 @@ Parser-version changes invalidate detail caches. Retrieval/cache provenance stay
 stored but is excluded from UNDP substantive assessment fingerprints; scope and
 listing changes still invalidate eligibility reviews. Existing UNDP reviews made
 with the previous fingerprint format require a one-time manual revalidation.
+
+## Checkbook NYC contractor intelligence (Milestone 8)
+
+`checkbook` imports **registered expense contracts**, separately from active bids.
+Anonymous XML POST access was validated on November 25, 2026 (NYC time).
+No credentials or additional dependencies are required. Configure `[checkbook]`
+using [settings.example.toml](config/settings.example.toml): description (`purpose`),
+agency/category/vendor codes, current-value range and registration dates. Vendor
+name filtering runs locally over the bounded scan. Filters combine with AND.
+
+```bash
+# Use a separate database initially; configure purpose = "data" for targeted discovery.
+procurement-guru --config config/settings.toml --db data/checkbook-demo.sqlite3 ingest --source checkbook --days 730 --limit 100 --page-size 50
+procurement-guru --db data/checkbook-demo.sqlite3 assess --source checkbook
+procurement-guru --db data/checkbook-demo.sqlite3 leads --format markdown --limit 10
+procurement-guru --db data/checkbook-demo.sqlite3 report --source checkbook
+procurement-guru --db data/checkbook-demo.sqlite3 web
+```
+
+Open **Subcontracting Leads** for contractor groups, technical evidence, contract
+values versus spending, performance dates, recorded subcontract evidence, and
+contract review links. Existing Explorer can filter `source=checkbook`, type award.
+Sources and ingestion/report controls include Checkbook; browser refresh defaults
+off. Set `[checkbook].enabled = true` to opt in to refresh after reviewing the
+configuration. Explicit CLI/source ingestion works while refresh is disabled.
+`--dry-run` retrieves and validates without database writes.
+
+Contract IDs consolidate repeated transactions/amendments; observation history
+retains raw evidence. The leads projection uses the highest observed amendment
+version. Values are never added across transactions, parents or child contracts.
+Live response columns omit vendor identifiers: exact source-name groups are
+**provisional**, require identity verification, and never use fuzzy matching.
+Subcontract fields describe existing arrangements, not advertised work or budget.
+A contract ceiling alone does not establish funded work; check actual spending.
+See [validation and limitations](docs/milestone-8.md).

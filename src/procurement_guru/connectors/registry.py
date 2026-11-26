@@ -65,7 +65,12 @@ SOURCE_INFO['undp'] = dict(description='UNDP — authorized procurement notices 
     endpoint=UNDP_ENDPOINT, schema_validated_on=UNDP_VALIDATED,
     access='authorized public listing HTML; optional bounded detail reads; no redirects or documents for details',
     credential='none; eligibility remains unverified', live_validation=f'successful {UNDP_VALIDATED}')
-LIVE_SOURCES = ('nyc', 'sam', *[n for n in SOCRATA_DATASETS if n != 'nyc'], 'nyscr', 'passport', 'world_bank', 'undp')
+from procurement_guru.connectors.checkbook import ENDPOINT as CB_ENDPOINT, DOCUMENTATION as CB_DOCS, LIMITATIONS as CB_LIMITATIONS
+SOURCE_INFO['checkbook'] = dict(description='Checkbook NYC — registered expense contract intelligence',
+    ready='Ready; anonymous XML POST; disabled by default', limitations=CB_LIMITATIONS, endpoint=CB_ENDPOINT,
+    documentation=CB_DOCS, schema_validated_on='2026-11-25', access='official XML POST API',
+    credential='none', live_validation='successful 2026-11-25')
+LIVE_SOURCES = ('nyc', 'sam', *[n for n in SOCRATA_DATASETS if n != 'nyc'], 'nyscr', 'passport', 'world_bank', 'undp', 'checkbook')
 
 
 # Optional subclass factories preserve source-specific normalization/injection.
@@ -73,6 +78,9 @@ SOCRATA_CONNECTORS = {'nyc': NYCConnector}
 
 
 def create_connector(name, settings):
+    if name == 'checkbook':
+        from procurement_guru.connectors.checkbook import CheckbookConnector
+        return CheckbookConnector(settings)
     if name == 'undp':
         from procurement_guru.connectors.undp import UNDPConnector
         return UNDPConnector(settings)

@@ -13,6 +13,7 @@
 <p>Current value: {{ c.contract_value or 'not stated' }} USD · Original value: {{ c.original_value or 'not stated' }} USD · Actual spent to date: {{ c.spending or 'not stated' }} USD. Published source amounts; never available budget.</p>
 <p>Performance: {{ c.performance_start or 'not stated' }} to {{ c.performance_end or 'not stated' }} · Potentially ongoing: {{ c.potentially_ongoing if c.potentially_ongoing is not none else 'unknown' }} · Registered: {{ c.registered_at or 'not stated' }} · Status: {{ c.contract_status }}</p>
 <p>Version: {{ c.contract_version or 'not stated' }} · Parent: {{ c.parent_contract_id or 'not stated' }} · Subcontract indicator: {{ c.subcontract_indicator or 'not stated' }}</p>
+<p>Recorded subcontract observations across all imported prime versions; current status is unknown. Repeated identical evidence within a version is shown once with retrieval timestamps.</p>
 {% for sub in c.subcontracts %}<pre>{{ sub|tojson(indent=2) }}</pre>{% else %}<p>Subcontracting evidence: not stated.</p>{% endfor %}
 <p>Review: {{ c.review_state }} · Notes: {{ c.notes or 'not stated' }} · Next action: {{ c.next_action or 'Verify contractor identity, current scope and teaming fit manually' }}</p>
 <p><a href="{{ c.source_url }}" target="_blank" rel="noopener noreferrer">Official contract search</a> · Retrieved: {{ c.retrieved_at }}</p></article>

@@ -87,3 +87,22 @@ payload, so a current assessment is reused rather than recalculated on reads.
 Leads applies the same `skip`/`submitted`/`won`/`lost` suggestion exclusions as
 the daily report. This affects suggestions only; imported evidence, assessments
 and human notes/actions remain available in the contract record.
+
+Subcontract evidence includes all retained prime versions, including evidence
+absent from later amendments. Distinct `sub_*` field sets within a prime version
+are preserved even when vendor names or references match. Identical field sets
+are shown once per version, with the original retrieval timestamp and all
+retained observation retrieval timestamps, contract/version and official source
+link. This is an evidence count, not a count of unique subcontract arrangements;
+amounts/payments are never summed. Published subcontract status is retained,
+while current status remains explicitly unknown in both Markdown and browser
+Leads. An absent subcontract on a newer amendment does not prove termination.
+
+Remediation validation (offline fixtures and temporary databases only): 191
+focused Checkbook/assessment/foundation/CLI/web/operations tests passed; the full
+suite then ran once with **492 passed** (baseline 482). Added regressions cover
+out-of-order numeric/unknown amendments, legacy-row repair on import, consistent
+normalized/assessment/Explorer/Leads evidence, preserved timestamps and reviewer
+data, current persisted assessment reuse with grouped payloads, all four review
+exclusions, distinct unidentified same-vendor subcontracts, historical evidence,
+changed payments under one reference, and repeat-ingestion deduplication.

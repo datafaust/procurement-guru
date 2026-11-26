@@ -15,7 +15,8 @@ CAUTION = ('Funded contractor prospects, not active solicitations. An award or r
            'does not establish available subcontracting work or budget. Values are not summed; '
            'master agreements and child contracts may overlap. Exact-name groups without vendor IDs '
            'are provisional and require identity verification. A positive contract ceiling alone does not prove funded work; '
-           'check actual spending. Recorded subcontract evidence may be historical.')
+           'check actual spending. Recorded subcontract observations include historical versions; current status is unknown. '
+           'Repeated identical evidence within a prime version is shown once, with its retrieval timestamps.')
 
 
 def money(value):
@@ -49,6 +50,33 @@ def award_facts(payload):
         subcontract_indicator=text(payload.get('contract_includes_sub_vendors')))
 
 
+def subcontract_evidence(db, row):
+    """Distinct versioned evidence, never a vendor count or additive budget."""
+    observations = [dict(o) for o in db.connection.execute(
+        'SELECT source_payload,retrieved_at FROM observations WHERE opportunity_id=? ORDER BY id',
+        (row['id'],))] or [row]
+    evidence = {}
+    for observation in observations:
+        payload = json.loads(observation['source_payload'])
+        for transaction in payload.get('_transactions', [payload]):
+            fields = {k:v for k,v in transaction.items() if k.startswith('sub_')}
+            if not any(text(v) for v in fields.values()):
+                continue
+            prime_version = text(transaction.get('prime_contract_version'))
+            # Names and even references alone cannot identify a unique observation.
+            key = (prime_version, json.dumps(fields, sort_keys=True, ensure_ascii=False))
+            item = evidence.setdefault(key, dict(fields,
+                prime_contract_id=text(transaction.get('prime_contract_id')),
+                prime_contract_version=prime_version, source=row['source'],
+                source_url=row['notice_url'], retrieved_at=observation['retrieved_at'],
+                retrieval_timestamps=[], current_status='unknown'))
+            timestamp = observation['retrieved_at']
+            if timestamp not in item['retrieval_timestamps']:
+                item['retrieval_timestamps'].append(timestamp)
+            item['retrieved_at'] = min(item['retrieval_timestamps'])
+    return list(evidence.values())
+
+
 def subcontracting_leads(db, profile, limit=20, now=None):
     now = now or datetime.now(timezone.utc)
     groups = {}
@@ -58,25 +86,15 @@ def subcontracting_leads(db, profile, limit=20, now=None):
         # The normalized record is authoritative across Explorer, assessment and Leads.
         payload = json.loads(row['source_payload'])
         facts = award_facts(payload)
-        observations = [json.loads(o[0]) for o in db.connection.execute(
-            'SELECT source_payload FROM observations WHERE opportunity_id=? ORDER BY id', (row['id'],))]
-        transactions = [t for p in observations or [payload] for t in p.get('_transactions', [p])]
-        latest = [p for p in transactions if p.get('prime_contract_version') == payload.get('prime_contract_version')]
         a = db.assessment(row['id'])
         if not a or stale(a,row,profile,now):
             a = assess(row,profile,now)  # Read-only fallback; current persisted assessments are reused.
         if not a['positive_matches'] or a['technical_score'] <= 0:
             continue
-        subcontracts = {}
-        for p in latest:
-            name = text(p.get('sub_vendor'))
-            reference = text(p.get('sub_contract_reference_id'))
-            if name or reference:
-                subcontracts[reference or name] = {k:v for k,v in p.items() if k.startswith('sub_')}
         facts.update(opportunity_id=row['id'], source=row['source'], source_url=row['notice_url'],
             retrieved_at=row['retrieved_at'], technical_score=a['technical_score'],
             alignment=a['positive_matches'], relevance=a['relevance'],
-            subcontracts=list(subcontracts.values()), review_state=row['review_state'],
+            subcontracts=subcontract_evidence(db,row), review_state=row['review_state'],
             notes=row['notes'], next_action=row['next_action'],
             potentially_ongoing=_ongoing(facts,now.date().isoformat()))
         # Exact source names are a provisional research convenience, never a fuzzy entity merge.
@@ -119,7 +137,7 @@ def render_leads(groups):
                 f'  Purpose/evidence: {md(c["purpose"])}; technical alignment {c["technical_score"]}/100: {md(terms)}.',
                 f'  Current value: {md(c["contract_value"])} USD; original value: {md(c["original_value"])} USD; actual spent to date: {md(c["spending"])} USD (published source amounts).',
                 f'  Performance: {md(c["performance_start"])} to {md(c["performance_end"])}; potentially ongoing: {c["potentially_ongoing"] if c["potentially_ongoing"] is not None else "unknown"}; registered: {md(c["registered_at"])}; source status: {md(c["contract_status"])}.',
-                f'  Subcontract indicator: {md(c["subcontract_indicator"])}; recorded subcontracts: {len(c["subcontracts"])}; evidence: {md(json.dumps(c["subcontracts"],ensure_ascii=False) if c["subcontracts"] else None)}.',
+                f'  Subcontract indicator: {md(c["subcontract_indicator"])}; recorded subcontract observations: {len(c["subcontracts"])}; evidence: {md(json.dumps(c["subcontracts"],ensure_ascii=False) if c["subcontracts"] else None)}.',
                 f'  Review: {md(c["review_state"])}; notes: {md(c["notes"])}; next action: {md(c["next_action"] or "Verify contractor identity, current scope and teaming fit manually")}.',
                 f'  [Official contract search](<{c["source_url"]}>); retrieved: {md(c["retrieved_at"])}.']
         lines.append('')

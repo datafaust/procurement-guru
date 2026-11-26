@@ -181,6 +181,7 @@ def test_authoritative_normalization_assessment_and_provenance(older_version, mo
     c = connector()
     newer = {**ROWS[1], 'prime_contract_purpose': 'Python ETL data engineering',
              'prime_contract_registration_date': '2026-11-02'}
+    newer = {**newer, '_transactions': [newer, newer]}
     older = {**ROWS[0], 'prime_contract_version': older_version,
              'prime_contract_purpose': 'Hardware equipment only'}
     first_seen = '2026-11-23T12:00:00+00:00'
@@ -252,3 +253,65 @@ def test_leads_respect_report_review_exclusions(state):
         assert db.get(1)['next_action'] == 'no outreach'
         assert db.stats()['observations'] == before
         assert db.assessment(1) is not None
+
+
+
+def test_distinct_unidentified_subcontracts_and_historical_provenance():
+    c = connector()
+    profile = load_profile()
+    first_seen, later_seen = '2026-11-23T12:00:00+00:00', '2026-11-24T12:00:00+00:00'
+    sub = {**ROWS[2], 'prime_contract_version': '1', 'sub_contract_reference_id': ''}
+    other = {**sub, 'sub_contract_purpose': 'Python document processing',
+             'sub_contract_current_amount': '7000.00', 'sub_vendor_paid_to_date': '2000.00'}
+    old_payload = {**sub, '_transactions': [sub, other, sub]}
+    newest = {**ROWS[1], 'prime_contract_version': '3'}  # No subs in this amendment.
+    with Database(':memory:') as db:
+        db.upsert(c.normalize(old_payload, first_seen))
+        db.save_review(1, 'seek_subcontracting', 'retain history', 'verify current arrangements')
+        db.upsert(c.normalize(newest, later_seen))
+        contract = subcontracting_leads(db, profile, now=NOW)[0]['contracts'][0]
+        assert contract['contract_version'] == '3'
+        evidence = contract['subcontracts']
+        assert len(evidence) == 2
+        assert {s['sub_contract_purpose'] for s in evidence} == {'SQL analytics', 'Python document processing'}
+        assert {s['sub_contract_current_amount'] for s in evidence} == {'5000.00', '7000.00'}
+        assert {s['sub_vendor_paid_to_date'] for s in evidence} == {'1000.00', '2000.00'}
+        for item in evidence:
+            assert item['prime_contract_version'] == '1'
+            assert item['prime_contract_id'] == newest['prime_contract_id']
+            assert item['retrieved_at'] == first_seen
+            assert item['retrieval_timestamps'] == [first_seen]
+            assert item['current_status'] == 'unknown'
+            assert item['source'] == 'checkbook'
+            assert item['source_url'] == db.get(1)['notice_url']
+        assert db.upsert(c.normalize(old_payload, NOW.isoformat())) == 'unchanged'
+        assert db.upsert(c.normalize(newest, NOW.isoformat())) == 'unchanged'
+        assert subcontracting_leads(db, profile, now=NOW)[0]['contracts'][0]['subcontracts'] == evidence
+        assert db.stats()['observations'] == 2
+        assert db.get(1)['notes'] == 'retain history'
+        assert db.get(1)['review_state'] == 'seek_subcontracting'
+        markdown = render_leads(subcontracting_leads(db, profile, now=NOW))
+        assert 'SQL analytics' in markdown and 'Python document processing' in markdown
+        from procurement_guru.report import md
+        assert md(first_seen) in markdown and 'current status is unknown' in markdown
+
+
+def test_referenced_subcontract_changes_and_repeated_evidence_are_preserved():
+    c = connector()
+    first, second = '2026-11-23T12:00:00+00:00', '2026-11-24T12:00:00+00:00'
+    sub = ROWS[2]
+    changed = {**sub, 'sub_vendor_paid_to_date': '2500.00'}
+    with Database(':memory:') as db:
+        db.upsert(c.normalize({**sub, '_transactions': [sub, sub]}, first))
+        # A changed payment with the same reference is separate evidence.
+        payload = {**changed, '_transactions': [sub, changed, changed]}
+        db.upsert(c.normalize(payload, second))
+        contract = subcontracting_leads(db, load_profile(), now=NOW)[0]['contracts'][0]
+        evidence = contract['subcontracts']
+        assert len(evidence) == 2
+        assert {s['sub_contract_reference_id'] for s in evidence} == {'SUB1'}
+        original = next(s for s in evidence if s['sub_vendor_paid_to_date'] == '1000.00')
+        assert original['retrieved_at'] == first
+        assert original['retrieval_timestamps'] == [first, second]
+        assert db.upsert(c.normalize(payload, NOW.isoformat())) == 'unchanged'
+        assert subcontracting_leads(db, load_profile(), now=NOW)[0]['contracts'][0]['subcontracts'] == evidence

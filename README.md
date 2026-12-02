@@ -691,8 +691,13 @@ Available pages:
   environment/.env loader applies to browser startup too.
 
 Scores are **technical relevance only**, never comprehensive bid/no-bid scores.
+The opportunities and shortlist tables show published values when supplied: Checkbook
+current contract value (USD), SAM award amount (USD), and City Record reported contract
+amount (currency unverified). Missing or invalid amounts display **not stated**; amounts
+are not inferred from descriptions and do not establish available bidding or subcontracting budgets.
 Score/category/service/eligibility/evidence/investigation filters exclude stale and unassessed findings.
-Score sorting puts unavailable scores last. Details retain historical explanations
+Opportunities default to highest current technical relevance, then newest publication
+for equal scores. Score sorting puts unavailable scores last. Details retain historical explanations
 with a prominent stale warning. Classification and deadline status are computed
 from current source data using the existing business logic. No assessment is
 silently regenerated when viewing a page. Use browser Operations (below), or the existing CLI:

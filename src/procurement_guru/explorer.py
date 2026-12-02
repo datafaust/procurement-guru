@@ -7,12 +7,13 @@ from datetime import datetime, timedelta, timezone
 import json
 
 from procurement_guru.assessment import classify, stale, MANUAL, DISQUALIFIED, ELIGIBLE
+from procurement_guru.awards import opportunity_value
 from procurement_guru.db import REVIEW_STATES
 from procurement_guru.models import status
 
 RELEVANCE = ('HIGH RELEVANCE', 'MODERATE RELEVANCE', 'LOW RELEVANCE', 'IRRELEVANT', 'INSUFFICIENT INFORMATION')
 ELIGIBILITY = (ELIGIBLE, MANUAL, DISQUALIFIED)
-SORTS = {'score': "json_extract(view,'$.score') DESC NULLS LAST, id DESC",
+SORTS = {'score': "json_extract(view,'$.score') DESC NULLS LAST, published_at DESC NULLS LAST, id DESC",
          'published': 'published_at DESC NULLS LAST, id DESC',
          'deadline': 'julianday(due_at) ASC NULLS LAST, id DESC',
          'agency': "coalesce(agency,'') COLLATE NOCASE, id DESC",
@@ -48,7 +49,7 @@ def parse_filters(values):
         if value is not None and not minimum <= value <= maximum:
             raise ValueError(f'{key} must be between {minimum} and {maximum}')
         result[key] = value
-    result['sort'] = result['sort'] or 'published'
+    result['sort'] = result['sort'] or 'score'
     if result['deadline_after'] and result['deadline_before'] and result['deadline_after'] > result['deadline_before']:
         raise ValueError('Deadline after must not exceed deadline before')
     return result
@@ -78,6 +79,7 @@ class Explorer:
         current = a if freshness == 'current' else {}
         return {'freshness': freshness, 'classification': kind, 'status': state,
                 'actionability': action, 'expired': expired,
+                'published_value': opportunity_value(row['source'], json.loads(row['source_payload'])),
                 'score': current.get('technical_score'), 'relevance': current.get('relevance'),
                 'eligibility': current.get('eligibility'), 'services': current.get('service_areas', []),
                 'evidence': current.get('evidence_completeness'),

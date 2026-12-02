@@ -112,19 +112,19 @@ def test_dashboard_metrics(workspace):
 
 
 @pytest.mark.parametrize(('query', 'expected'), [
-    ('source=fixture', [7,6,5,4,3,2,1]), ('source=sam', []),
-    ('search=Python&agency=beta', [6,2]), ('search=%25', []),
+    ('source=fixture', [1,5,2,4,3,7,6]), ('source=sam', []),
+    ('search=Python&agency=beta', [2,6]), ('search=%25', []),
     ('search=%27%20OR%201=1--', []), ('type=award', [5]),
     ('type=RFQ', [2]), ('min_score=65&sort=score', [1,5,2]),
-    ('relevance=HIGH+RELEVANCE', [5,2,1]),
-    ('eligibility=REQUIRES+MANUAL+REVIEW', [5,3,2,1]),
+    ('relevance=HIGH+RELEVANCE', [1,5,2]),
+    ('eligibility=REQUIRES+MANUAL+REVIEW', [1,5,2,3]),
     ('freshness=stale', [6]), ('freshness=unassessed', [7]),
-    ('freshness=current', [5,4,3,2,1]), ('status=expired', [4]),
+    ('freshness=current', [1,5,2,4,3]), ('status=expired', [4]),
     ('status=missing_deadline', [3]), ('status=unknown', [3]),
-    ('status=active', [7,6,2,1]), ('status=upcoming', [7,6,2,1]),
+    ('status=active', [1,2,7,6]), ('status=upcoming', [1,2,7,6]),
     ('review=shortlisted', []), ('sort=agency', [4,1,6,2,5,7,3]),
     ('sort=published&per_page=2&page=2', [5,4]),
-    ('page=999&per_page=3', [1]),
+    ('page=999&per_page=3', [6]),
     ('deadline_before=2000-01-01', []),
 ])
 def test_filters_and_sorting(workspace, query, expected):
@@ -141,6 +141,31 @@ def test_service_filter_and_deadline_order(workspace):
     assert 1 in ids(r) and 6 not in ids(r) and 7 not in ids(r)
     r = app.test_client().get('/opportunities?sort=deadline')
     assert ids(r)[0] == 4 and ids(r)[-1] == 3
+
+
+@pytest.mark.parametrize(('source', 'payload', 'expected'), [
+    ('checkbook', {'prime_contract_current_amount': '1234567.89'},
+     b'1,234,567.89 USD<small>Current contract value'),
+    ('sam', {'award': {'amount': 25000}}, b'25,000 USD<small>Award amount'),
+    ('nyc', {'contract_amount': '100000.00'},
+     b'100,000.00 currency unverified<small>Reported contract amount'),
+    ('checkbook', {'prime_contract_current_amount': 0}, b'0 USD<small>Current contract value'),
+    ('sam', {'award': {'amount': 'NaN'}}, b'<td>not stated</td>'),
+    ('sam', {'award': {'amount': True}}, b'<td>not stated</td>'),
+    ('sam', {'award': 'unknown'}, b'<td>not stated</td>'),
+    ('fixture', {'contract_amount': 50000}, b'<td>not stated</td>'),
+])
+def test_published_value_column(workspace, source, payload, expected):
+    path, app = workspace
+    with Database(str(path)) as db:
+        db.connection.execute('UPDATE opportunities SET source=?,source_payload=? WHERE id=1',
+                              (source, json.dumps(payload)))
+        db.connection.commit()
+    response = app.test_client().get('/opportunities?search=Python+SQL+API')
+    assert response.status_code == 200
+    assert ids(response) == [1]
+    assert b'<th>Published value</th>' in response.data
+    assert expected in response.data
 
 
 def test_pagination_and_back_filters(workspace):

@@ -20,11 +20,12 @@
 <label>Human review<select name="review"><option value="">All decisions</option>{% for value, label in review_states.items() %}<option value="{{ value }}" {% if filters.review == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
 <label>First imported on / after (UTC)<input type="date" name="imported_after" value="{{ filters.imported_after }}"></label>
 <label>Deadline on / after<input type="date" name="deadline_after" value="{{ filters.deadline_after }}"></label><label>Deadline on / before<input type="date" name="deadline_before" value="{{ filters.deadline_before }}"></label>
-<label>Sort by<select name="sort">{% for value, label in [('published','Newest publication'),('score','Highest current technical relevance'),('deadline','Earliest response deadline'),('agency','Agency A–Z'),('updated','Recently imported / updated')] %}<option value="{{ value }}" {% if filters.sort == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+<label>Sort by<select name="sort">{% for value, label in [('score','Highest technical relevance, then newest publication'),('published','Newest publication'),('deadline','Earliest response deadline'),('agency','Agency A–Z'),('updated','Recently imported / updated')] %}<option value="{{ value }}" {% if filters.sort == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
 <label>Results per page<input type="number" min="1" max="100" name="per_page" value="{{ filters.per_page }}"></label>
 <div class="actions"><button type="submit">Apply filters</button><a href="{{ url_for('shortlist' if is_shortlist else 'opportunities', selection=filters.selection) }}">Reset filters</a></div>
 </form>
 <p class="muted">Score, relevance, service area and eligibility filters use current assessments only. Stale explanations remain available on detail pages. “Active” means a solicitation with a future deadline, subject to source verification. “Upcoming” covers the next 14 days.</p>
 {{ opportunity_table(result.rows, return_query, is_shortlist) }}
+<p class="muted">Published values retain their source meaning. Contract values and award amounts do not establish available bidding or subcontracting budgets. Missing values are not stated.</p>
 {{ pagination(previous, following, result.page, result.pages) }}
 {% endblock %}

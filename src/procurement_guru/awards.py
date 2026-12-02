@@ -30,6 +30,28 @@ def money(value):
         return None
 
 
+def opportunity_value(source, payload):
+    """Published amounts only; preserve source meaning rather than infer a budget."""
+    if source == 'checkbook':
+        value = payload.get('prime_contract_current_amount')
+        label, currency = 'Current contract value', 'USD'
+    elif source == 'sam':
+        award = payload.get('award')
+        value = award.get('amount') if isinstance(award, dict) else None
+        label, currency = 'Award amount', 'USD'
+    elif source == 'nyc':
+        value = payload.get('contract_amount')
+        label, currency = 'Reported contract amount', 'currency unverified'
+    else:
+        return None
+    if not isinstance(value, (str, int, float)) or isinstance(value, bool):
+        return None
+    amount = money(value)
+    if amount is None:
+        return None
+    return {'amount': format(Decimal(amount), ',f'), 'currency': currency, 'label': label}
+
+
 def award_facts(payload):
     """Checkbook adapter; future sources can emit the same compact fact shape."""
     return dict(contract_id=text(payload.get('prime_contract_id')),

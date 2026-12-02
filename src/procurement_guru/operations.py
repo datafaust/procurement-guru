@@ -202,7 +202,9 @@ class Operations:
                         before = db.connection.execute('SELECT coalesce(max(id),0) FROM source_runs').fetchone()[0]
                         connector = None
                         try:
-                            s = replace(self.source_settings(name), days=p[f'{name}_days'], limit=p[f'{name}_limit'])
+                            s = replace(self.source_settings(name), exhaustive=False, partition_days=None,
+                                        start_date=None, end_date=None,
+                                        days=p[f'{name}_days'], limit=p[f'{name}_limit'])
                             if name == 'sam':
                                 filters = (profile.data.get('federal_discovery', {}) if p['discovery'] == 'targeted' else
                                            dict(ptypes=(),naics=(),psc=(),state=None,zip=None) if p['discovery']=='broad' else {})

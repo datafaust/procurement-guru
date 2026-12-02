@@ -122,6 +122,13 @@ class Database:
                 _, winner = max(enumerate(candidates), key=lambda item: (
                     version(json.loads(item[1]['source_payload'])), item[1]['retrieved_at'], item[0]))
                 opportunity = normalize_contract(json.loads(winner['source_payload']), winner['retrieved_at'])
+            if old is not None and opportunity.source == 'nyscr':
+                from datetime import datetime
+                previous = json.loads(old['source_payload']).get('email_sent_at')
+                incoming = json.loads(opportunity.source_payload).get('email_sent_at')
+                if previous and (not incoming or datetime.fromisoformat(previous) > datetime.fromisoformat(incoming)):
+                    # Retain the original incoming observation but preserve newer imported fields.
+                    opportunity = Opportunity(**{key: old[key] for key in asdict(opportunity)})
             values = asdict(opportunity)
             if old is None:
                 values.update(first_seen_at=opportunity.retrieved_at, last_seen_at=opportunity.retrieved_at)
@@ -142,7 +149,10 @@ class Database:
                 assignments = ','.join(f'{key}=?' for key in values)
                 self.connection.execute(f'UPDATE opportunities SET {assignments} WHERE id=?',
                                         (*values.values(), row_id))
-            if outcome != 'unchanged':
+            historical_email = (observation.source == 'nyscr' and observation.source_payload != opportunity.source_payload
+                and not self.connection.execute('SELECT 1 FROM observations WHERE opportunity_id=? AND source_payload=?',
+                                                (row_id, observation.source_payload)).fetchone())
+            if outcome != 'unchanged' or historical_email:
                 self.connection.execute(
                     'INSERT INTO observations(opportunity_id,retrieved_at,source_payload) VALUES (?,?,?)',
                     (row_id, observation.retrieved_at, observation.source_payload))

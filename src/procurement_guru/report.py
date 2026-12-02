@@ -79,6 +79,13 @@ def render_report(db, profile, limit=10, now=None, source=None) -> str:
     for run in runs:
         run = redact_credentials(run)
         metadata = json.loads(run['metadata'])
+        detail = metadata.get('coverage_result')
+        if detail:
+            lines.append(f'- Coverage {md(run["source"])}: {md(detail["state"])}; scope {md(detail["scope"])}; '
+                         f'traversal exhausted: {detail["traversal_exhausted"]}; upstream {md(detail["upstream"])}; '
+                         f'reason {md(detail["reason"])}; mode {md(metadata.get("ingestion_mode"))}.')
+            if 'details' in detail:
+                lines.append(f'- UNDP detail enrichment (separate from listing coverage): {md(json.dumps(detail["details"]))}.')
         coverage = (f"publication window {metadata.get('query_start', 'not recorded')} to "
                     f"{metadata.get('query_end_exclusive', metadata.get('query_end_inclusive', 'not recorded'))} "
                     f"{'inclusive' if 'query_end_inclusive' in metadata else 'exclusive'}; "

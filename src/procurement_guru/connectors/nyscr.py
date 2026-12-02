@@ -9,6 +9,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
+from procurement_guru.connectors.base import ConnectorError
 from procurement_guru.connectors.local_email import decode_email, email_paths
 from procurement_guru.normalize import clean, normalize_record, safe_url
 
@@ -132,8 +133,10 @@ class NYSCRConnector:
                         # Conflicting undated/equal-time copies need human selection.
                         selected[key] = {'_invalid':True}
                     continue
-                if len(selected) + len(invalid) >= self.settings.limit:
+                if len(selected) + len(invalid) >= self.settings.record_limit:
                     self.metadata['limit_reached'] = True
+                    if self.settings.exhaustive:
+                        raise ConnectorError('NYSCR safety ceiling reached; no partial email batch imported; select a smaller complete batch')
                     yield from selected.values()
                     yield from invalid
                     return

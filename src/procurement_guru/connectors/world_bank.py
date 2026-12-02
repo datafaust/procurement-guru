@@ -6,7 +6,7 @@ import re
 import time
 from urllib.parse import urlencode
 
-from procurement_guru.connectors.base import ConnectorError
+from procurement_guru.connectors.base import ConnectorError, scope_dates
 from procurement_guru.connectors.socrata import fetch_json
 from procurement_guru.normalize import clean, normalize_record, parse_date
 
@@ -56,8 +56,8 @@ class WorldBankConnector:
             url, settings, label='World Bank', token_env=None))
         self.sleep = sleep
         today = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).date()
-        self.since = (today - timedelta(days=settings.days)).isoformat()
-        self.until = today.isoformat()
+        start, end = scope_dates(settings, today)
+        self.since, self.until = start.isoformat(), end.isoformat()
         self.metadata = dict(access_method='official public JSON API', endpoint=ENDPOINT,
             schema_validated_on=VALIDATED_ON, live_validation=f'successful {VALIDATED_ON}',
             query_start=self.since, query_end_inclusive=self.until,
@@ -67,8 +67,8 @@ class WorldBankConnector:
     def records(self):
         offset = 0
         seen = set()
-        while offset < self.settings.limit:
-            size = min(self.settings.page_size, 100, self.settings.limit - offset)
+        while offset < self.settings.record_limit:
+            size = min(self.settings.page_size, 100, self.settings.record_limit - offset)
             query = dict(format='json', rows=size, os=offset, srt='submission_date', order='desc',
                          submission_strdate=self.since, submission_enddate=self.until)
             payload = self.fetch(ENDPOINT + '?' + urlencode(query), self.settings)
@@ -97,7 +97,7 @@ class WorldBankConnector:
                 return
             if len(rows) < size:
                 raise ConnectorError('World Bank truncated page; earlier pages retained')
-            if offset < self.settings.limit:
+            if offset < self.settings.record_limit:
                 self.sleep(self.settings.request_interval)
         self.metadata['limit_reached'] = True
 

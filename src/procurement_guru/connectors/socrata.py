@@ -6,6 +6,7 @@ Override canonical_record/normalize for datasets that need more than field mappi
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+import hashlib
 import json
 import logging
 import os
@@ -17,7 +18,7 @@ from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 from procurement_guru.config import Settings
-from procurement_guru.connectors.base import ConnectorError
+from procurement_guru.connectors.base import ConnectorError, QuotaExhausted, UpstreamUnavailable, scope_dates
 from procurement_guru.normalize import clean, normalize_record, parse_date, safe_url
 
 logger = logging.getLogger(__name__)
@@ -37,8 +38,13 @@ def fetch_json(url: str, settings: Settings, *, opener=urlopen, sleep=time.sleep
                     raise ConnectorError(f'{label} response exceeds 20 MB; reduce page size')
                 return json.loads(payload)
         except HTTPError as exc:
+            if exc.code in {401, 403}:
+                raise UpstreamUnavailable(f'socrata HTTP {exc.code} access denied; no bypass attempted') from None
+            if exc.code == 429 and attempt == settings.retries:
+                raise QuotaExhausted(f'{label} HTTP 429; retry allowance exhausted') from None
             if exc.code not in {429, 500, 502, 503, 504} or attempt == settings.retries:
                 raise ConnectorError(f'{label} HTTP {exc.code}; earlier pages, if any, retained') from exc
+            limit_error = QuotaExhausted if exc.code == 429 else ConnectorError
             retry_after = exc.headers.get('Retry-After') if exc.headers else None
             if retry_after:
                 try:
@@ -47,10 +53,10 @@ def fetch_json(url: str, settings: Settings, *, opener=urlopen, sleep=time.sleep
                     try:
                         delay = max(delay, (parsedate_to_datetime(retry_after) - datetime.now(timezone.utc)).total_seconds())
                     except (ValueError, TypeError, OverflowError):
-                        raise ConnectorError(f'{label} invalid Retry-After header; retry later') from exc
+                        raise limit_error(f'{label} invalid Retry-After header; retry later') from exc
                 import math
                 if not math.isfinite(delay) or delay > 60:
-                    raise ConnectorError(f'{label} requested a long retry delay; retry later') from exc
+                    raise limit_error(f'{label} requested a long retry delay; retry later') from exc
             logger.warning('%s retry attempt=%s http_status=%s delay=%s', label, attempt + 1, exc.code, delay)
         except (URLError, TimeoutError, OSError) as exc:
             if attempt == settings.retries:
@@ -118,10 +124,13 @@ class SocrataConnector:
             url, settings, label=dataset.name, token_env=dataset.token_env))
         self.sleep = sleep
         today = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo(dataset.timezone)).date()
-        self.since = (today - timedelta(days=settings.days)).isoformat()
-        self.until = (today + timedelta(days=1)).isoformat()
+        start, end = scope_dates(settings, today)
+        self.since = start.isoformat()
+        self.until = (end + timedelta(days=1)).isoformat()
         self.metadata = {
             'access_method': 'SODA 2 JSON API', 'dataset': dataset.dataset_id,
+            'filters': {'source_filter': dataset.query_filter, 'publication_field': dataset.published_field},
+            'source_timezone': dataset.timezone,
             'endpoint': dataset.endpoint, 'schema_validated_on': dataset.validated_on,
             'query_start': self.since, 'query_end_exclusive': self.until,
             'limit': settings.limit, 'page_size': settings.page_size,
@@ -130,9 +139,10 @@ class SocrataConnector:
 
     def records(self):
         offset = 0
+        seen_pages = set()
         d = self.dataset
-        while offset < self.settings.limit:
-            size = min(self.settings.page_size, self.settings.limit - offset)
+        while offset < self.settings.record_limit:
+            size = min(self.settings.page_size, self.settings.record_limit - offset)
             date_filter = f"{d.published_field} >= '{self.since}T00:00:00' AND {d.published_field} < '{self.until}T00:00:00'"
             query = {
                 '$where': (d.query_filter + ' AND ' if d.query_filter else '') + date_filter,
@@ -142,13 +152,17 @@ class SocrataConnector:
             rows = self.fetch(d.endpoint + '?' + urlencode(query), self.settings)
             if not isinstance(rows, list) or len(rows) > size:
                 raise ConnectorError(f'{self.name.upper()} response must be a bounded JSON array')
+            signature = hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).digest()
+            if rows and signature in seen_pages:
+                raise ConnectorError(f'{self.name} repeated page; coverage unverified')
+            seen_pages.add(signature)
             yield from rows
             offset += len(rows)
             self.metadata['next_offset'] = offset
             if len(rows) < size:
                 self.metadata['complete_window'] = True
                 return
-            if offset < self.settings.limit:
+            if offset < self.settings.record_limit:
                 self.sleep(self.settings.request_interval)
         self.metadata['limit_reached'] = True
 

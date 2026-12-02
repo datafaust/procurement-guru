@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import re
 
-from procurement_guru.connectors.base import ConnectorError
+from procurement_guru.connectors.base import ConnectorError, scope_dates
 from procurement_guru.connectors.bulk import assigned_json, read_bulk
 from procurement_guru.normalize import clean, normalize_record
 
@@ -77,8 +77,8 @@ class PASSPortConnector:
             raise ConnectorError('PASSPort bulk file has duplicate solicitation IDs; inspect snapshot')
         from zoneinfo import ZoneInfo
         today = self.now.astimezone(ZoneInfo('America/New_York')).date()
-        start = today - timedelta(days=self.settings.days)
-        end = today + timedelta(days=1)
+        start, end = scope_dates(self.settings, today)
+        end += timedelta(days=1)
         selected = []
         for row in records:
             date = source_date(row['release_date'])
@@ -92,10 +92,10 @@ class PASSPortConnector:
         selected.sort(key=lambda r: (source_date(r['release_date']) or '', r['rfp_id']), reverse=True)
         self.metadata.update(snapshot_records=len(rows), matching_records=len(selected),
             query_start=start.isoformat(), query_end_exclusive=end.isoformat(),
-            limit_reached=len(selected) > self.settings.limit,
-            complete_window=len(selected) <= self.settings.limit,
+            limit_reached=len(selected) > self.settings.record_limit,
+            complete_window=len(selected) <= self.settings.record_limit,
             freshness='HTTP Last-Modified is file freshness, not per-notice verification; local files have unknown upstream freshness')
-        yield from selected[:self.settings.limit]
+        yield from selected[:self.settings.record_limit]
 
     def normalize(self, record, retrieved_at):
         if not isinstance(record, dict):

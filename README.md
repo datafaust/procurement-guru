@@ -1094,3 +1094,22 @@ Live response columns omit vendor identifiers: exact source-name groups are
 Subcontract fields describe existing arrangements, not advertised work or budget.
 A contract ceiling alone does not establish funded work; check actual spending.
 See [validation and limitations](docs/milestone-8.md).
+
+## Exhaustive ingestion (nightly capability, Stage 1)
+
+Single-source ingestion now accepts `--exhaustive`, replacing the ordinary `--limit`
+with a separate `--max-records` safety ceiling (default 100,000). Explicit inclusive
+`--start-date` / `--end-date` bounds define coverage; omission preserves each source's
+`--days` window. `--bounded` overrides exhaustive TOML configuration. Existing bounded
+CLI behavior and browser caps remain intact.
+
+SAM additionally requires `--verified-request-budget` for exhaustive live access;
+`--partition-days` supports historical scopes. A complete local NYSCR email import
+is never reported as upstream refresh. UNDP listing completeness never implies
+exhaustive detail or historical coverage. CLI JSON, source runs and Markdown reports
+expose separate coverage states for exhaustion, partial traversal, quota exhaustion,
+failures and unavailable access.
+
+See [the implementation, source audit and recommended nightly settings](docs/nightly-ingestion.md).
+Stage 2 will add batch orchestration; Stage 3 will add the 11 p.m. systemd schedule.
+Neither is implemented or enabled yet.

@@ -5,6 +5,7 @@
 <p>{{ 'Opportunities explicitly selected for pursuit or subcontracting investigation.' if is_shortlist else 'Search source notices, inspect the evidence, and decide where to spend your time.' }}</p></div><span class="badge">{{ result.total }} results</span></div>
 {% if is_shortlist %}<div class="tabs"><a href="{{ url_for('shortlist') }}" {% if filters.selection != 'partner' %}aria-current="page"{% endif %}>Shortlisted &amp; pursue</a><a href="{{ url_for('shortlist', selection='partner') }}" {% if filters.selection == 'partner' %}aria-current="page"{% endif %}>Seek subcontracting</a></div>
 <div class="notice">Human selection does not confirm eligibility. Current eligibility concerns appear in the table; open a notice for evidence and missing information.</div>{% endif %}
+<p><a href="{{ url_for('reports') }}?{{ return_query }}&amp;explorer=1&amp;generate=1">Export current filtered Explorer results (all pages)</a></p>
 <form method="get" class="panel filter-grid" aria-label="Opportunity filters">
 {% if is_shortlist %}<input type="hidden" name="selection" value="{{ filters.selection or 'primary' }}">{% endif %}
 <label>Search title &amp; description<input name="search" value="{{ filters.search }}" placeholder="e.g. Python or reporting"></label>

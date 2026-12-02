@@ -101,6 +101,8 @@ def create_app(settings: Settings | None = None, profile_path=None, *, config_pa
     @app.after_request
     def security_headers(response):
         response.headers['Content-Security-Policy'] = "default-src 'self'; script-src 'none'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        if request.endpoint == 'reports':
+            response.headers['Content-Security-Policy'] = response.headers['Content-Security-Policy'].replace("script-src 'none'", "script-src 'self'")
         response.headers['X-Content-Type-Options'] = 'nosniff'
         # Keep same-origin form Origin headers intact; external links send no referrer.
         response.headers['Referrer-Policy'] = 'same-origin'
@@ -139,6 +141,8 @@ def create_app(settings: Settings | None = None, profile_path=None, *, config_pa
         result = g.explorer.query(f, shortlist=shortlist)
         selected = {k: v for k, v in f.items() if v is not None and v != ''}
         selected['page'] = result['page']
+        if shortlist:
+            selected['selection'] = f['selection'] or 'primary'
         endpoint = 'shortlist' if shortlist else 'opportunities'
         def page_url(page):
             return url_for(endpoint, **{**selected, 'page': page})
@@ -287,7 +291,27 @@ def create_app(settings: Settings | None = None, profile_path=None, *, config_pa
 
     @app.get('/reports')
     def reports():
-        return render('reports.html', jobs=operations.history(g.db))
+        from procurement_guru.export import generate
+        from flask import Response
+        try:
+            result = generate(g.db, g.profile, request.args)
+        except ValueError as exc:
+            abort(400, str(exc))
+        if request.args.get('download') == '1':
+            if len(result['files']) == 1:
+                filename, content = next(iter(result['files'].items()))
+                response = Response(content, content_type='text/plain; charset=utf-8')
+            else:
+                from procurement_guru.export import archive
+                filename = 'procurement-export.zip'
+                response = Response(archive(result), content_type='application/zip')
+            response.headers['Content-Disposition'] = f'attachment; filename="{filename}"'
+            return response
+        from procurement_guru.export import options
+        return render('reports.html', jobs=operations.history(g.db), export=result,
+                      export_options=options(request.args),
+                      export_sources=sorted(set(SOURCE_INFO) | set(g.explorer.options()['source'])),
+                      generated=request.args.get('generate') == '1')
 
     @app.get('/reports/<filename>')
     def report_file(filename):

@@ -23,4 +23,4 @@ where = ["src"]
 testpaths = ["tests"]
 
 [tool.setuptools.package-data]
-procurement_guru = ["default_profile.toml", "templates/*.html", "static/*.css"]
+procurement_guru = ["default_profile.toml", "templates/*.html", "static/*.css", "static/*.js"]

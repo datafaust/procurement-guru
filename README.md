@@ -656,6 +656,41 @@ selected database path appears on every page. The web command refuses missing
 files so a path typo does not silently create an empty database. `init-db` can
 create one deliberately. In-memory databases are not supported by the web interface.
 
+To run the web interface automatically, use the checked-in **systemd user service**.
+It follows the local apps' restart-on-failure and journal logging conventions, using
+the current checkout, its virtual environment, private `.env`, local
+`config/settings.toml`, and the same database as the nightly job. The supplied unit
+assumes the checkout is at `~/apps/procurement-guru`; edit paths before installing
+elsewhere. Install `.[web]`, prepare the existing database and local configuration,
+and create an empty `.env` if no credentials are needed. Secrets stay outside git.
+
+Check that port 5000 is free before starting (`ss -ltnp 'sport = :5000'`). If it is
+occupied, choose a free port and edit `--port` in the installed unit.
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp deploy/systemd/procurement-guru-web.service ~/.config/systemd/user/
+systemd-analyze --user verify ~/.config/systemd/user/procurement-guru-web.service
+systemctl --user daemon-reload
+# Required for boot startup and operation after logout (already enabled locally):
+loginctl enable-linger "$USER"
+systemctl --user enable --now procurement-guru-web.service
+systemctl --user status procurement-guru-web.service
+curl --fail http://127.0.0.1:5000/ -o /dev/null
+```
+
+The service listens on **http://127.0.0.1:5000** and starts at boot with lingering
+enabled. It restarts five seconds after a process failure. Inspect logs with
+`journalctl --user -u procurement-guru-web.service -n 50`; after code, configuration,
+or dependency updates, run `systemctl --user restart procurement-guru-web.service`.
+After editing the unit itself, run `systemctl --user daemon-reload` before restarting.
+To stop it and disable automatic startup, run
+`systemctl --user disable --now procurement-guru-web.service`.
+Ordinary page loads do not refresh sources; the separate 11 p.m. nightly timer
+continues to handle scheduled ingestion and reporting. Stopping/restarting the web
+service interrupts any operation started from the browser; wait for those jobs to
+finish first. Reload open forms after restarting to renew their session tokens.
+
 Available pages:
 
 - **Dashboard**: counts linked to filters, source counts/latest attempts, assessment

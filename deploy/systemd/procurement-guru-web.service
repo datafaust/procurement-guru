@@ -1,0 +1,25 @@
+[Unit]
+Description=Procurement Guru local web application
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/apps/procurement-guru
+Environment="PYTHONPATH=%h/apps/procurement-guru/src"
+Environment="PROCUREMENT_GURU_ENV_FILE=%h/apps/procurement-guru/.env"
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+UnsetEnvironment=PROCUREMENT_GURU_CONFIG PROCUREMENT_GURU_DB PROCUREMENT_GURU_PROFILE SAM_API_KEY SOCRATA_APP_TOKEN DELAWARE_SOCRATA_APP_TOKEN MONTGOMERY_SOCRATA_APP_TOKEN PYTHON_DOTENV_DISABLED
+ExecStart="%h/apps/procurement-guru/.venv/bin/python" -m procurement_guru.cli --config "%h/apps/procurement-guru/config/settings.toml" --db "%h/apps/procurement-guru/data/procurement.sqlite3" web --port 5000
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30s
+KillMode=control-group
+NoNewPrivileges=true
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=procurement-guru-web
+
+[Install]
+WantedBy=default.target

@@ -1099,3 +1099,66 @@ Live response columns omit vendor identifiers: exact source-name groups are
 Subcontract fields describe existing arrangements, not advertised work or budget.
 A contract ceiling alone does not establish funded work; check actual spending.
 See [validation and limitations](docs/milestone-8.md).
+
+## Exhaustive ingestion (nightly capability, Stage 1)
+
+Single-source ingestion now accepts `--exhaustive`, replacing the ordinary `--limit`
+with a separate `--max-records` safety ceiling (default 100,000). Explicit inclusive
+`--start-date` / `--end-date` bounds define coverage; omission preserves each source's
+`--days` window. `--bounded` overrides exhaustive TOML configuration. Existing bounded
+CLI behavior and browser caps remain intact.
+
+SAM additionally requires `--verified-request-budget` for exhaustive live access;
+`--partition-days` supports historical scopes. A complete local NYSCR email import
+is never reported as upstream refresh. UNDP listing completeness never implies
+exhaustive detail or historical coverage. CLI JSON, source runs and Markdown reports
+expose separate coverage states for exhaustion, partial traversal, quota exhaustion,
+failures and unavailable access.
+
+See [the implementation, source audit and recommended nightly settings](docs/nightly-ingestion.md).
+Stage 2 adds the synchronous nightly batch command below. Stage 3 adds verified
+systemd scheduling templates and an installer; no production timer is enabled.
+
+## Nightly batch command (Stage 2)
+
+```bash
+procurement-guru --config config/settings.toml nightly
+# Or select a subset explicitly:
+procurement-guru --config config/settings.toml nightly --source nyc --source passport
+```
+
+The command processes all nine registry sources (or `[nightly].sources` / repeated
+`--source` overrides) sequentially under one execution lock. It uses exhaustive
+traversal of each source's configured scope, preserves existing browser enabled
+flags, continues after individual failures, assesses stored notices and attempts the
+Markdown report. JSON results persist in Operations history. Reports include source
+coverage, errors and local/stale input caveats; failed writes preserve the prior file.
+
+SAM requires a **current UTC-dated nightly allocation**, configured with
+`[nightly].sam_request_budget` and `sam_budget_date`, or supplied with
+`--sam-request-budget` / `--sam-budget-date`. Prior batches' charges are subtracted;
+interrupted runs retain their reservation. No quota is guessed or automatically reset.
+Stage 1's per-invocation SAM budget alone does not enable nightly SAM access.
+
+Exit `0` means successful scoped upstream refresh, assessment and report; `3` means
+partial coverage/processing (including local-only refresh); `1` means overall failure.
+No live ingestion or scheduling is needed to run the fixture-based tests. See the
+[Stage 2 usage, quota accounting and limitations](docs/nightly-ingestion.md#stage-2--nightly-batch-orchestration).
+
+
+## Nightly systemd timer (Stage 3)
+
+The user-service/timer templates in `deploy/systemd/` run `nightly` at **11 p.m.
+America/New_York**, with missed-run catch-up, journal logs, a six-hour timeout and
+no automatic retries. Partial exit code 3 stays visible as a failed service state.
+
+`scripts/install-nightly-systemd.py` renders path-specific units, validates the
+runtime/configuration without ingestion, and checks syntax with systemd. `--install`
+installs disabled user units; `--install --enable` is explicit activation and requires
+user lingering. Private dotenv files are referenced, never sourced or copied into units.
+
+See the [Stage 3 deployment, supervised rollout, monitoring and rollback guide](docs/nightly-ingestion.md#stage-3--systemd-scheduling-and-operations).
+A fixture-only run through the local user service manager produced the expected
+report/partial status. Production activation still needs the chosen deployment paths,
+reviewed source scopes and SAM allocation. No production schedule or live historical
+pull was enabled during implementation.

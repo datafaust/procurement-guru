@@ -1,0 +1,13 @@
+[Unit]
+Description=Run Procurement Guru nightly at 11 p.m. New York time
+
+[Timer]
+OnCalendar=*-*-* 23:00:00 America/New_York
+AccuracySec=1s
+RandomizedDelaySec=0
+Persistent=true
+WakeSystem=false
+Unit=procurement-guru-nightly.service
+
+[Install]
+WantedBy=timers.target

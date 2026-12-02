@@ -741,3 +741,12 @@ contracts; all assessed. Repeating the 100-row query produced 92 unchanged
 contracts, no inserts/updates, and preserved manual review. No operational database
 writes. Raw responses remain local, outside git; no redistribution license inferred.
 See [milestone-8.md](milestone-8.md) for the ten inspected contracts and prospects.
+
+## Exhaustive traversal audit — 2026-12-01 (offline)
+
+Stage 1 adds explicit exhaustive traversal of declared windows/snapshots while
+retaining bounded defaults. See [the nine-source audit, coverage contract and
+recommended nightly settings](nightly-ingestion.md). This is an offline code/fixture
+validation, not new live validation or evidence of complete historical portal access.
+SAM authenticated access/quota and NYSCR upstream acquisition remain prerequisites;
+UNDP listing completion remains separate from historical coverage/detail enrichment.

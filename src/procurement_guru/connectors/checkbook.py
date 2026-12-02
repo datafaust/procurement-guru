@@ -9,7 +9,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from procurement_guru.connectors.base import ConnectorError
+from procurement_guru.connectors.base import ConnectorError, QuotaExhausted, UpstreamUnavailable, scope_dates
 from procurement_guru.normalize import clean, normalize_record
 
 logger = logging.getLogger(__name__)
@@ -68,8 +68,13 @@ def fetch_xml(body, settings, *, opener=urlopen, sleep=time.sleep):
                     raise ConnectorError('Checkbook response exceeds 20 MB; reduce page size')
                 return parse_response(data)
         except HTTPError as exc:
+            if exc.code in {401, 403}:
+                raise UpstreamUnavailable(f'checkbook HTTP {exc.code} access denied; no bypass attempted') from None
+            if exc.code == 429 and attempt == settings.retries:
+                raise QuotaExhausted('Checkbook HTTP 429; retry allowance exhausted') from None
             if exc.code not in {429, 500, 502, 503, 504} or attempt == settings.retries:
                 raise ConnectorError(f'Checkbook HTTP {exc.code}; earlier pages retained') from None
+            limit_error = QuotaExhausted if exc.code == 429 else ConnectorError
             retry = exc.headers.get('Retry-After') if exc.headers else None
             if retry:
                 from email.utils import parsedate_to_datetime
@@ -79,10 +84,10 @@ def fetch_xml(body, settings, *, opener=urlopen, sleep=time.sleep):
                     try:
                         delay = max(delay, (parsedate_to_datetime(retry) - datetime.now(timezone.utc)).total_seconds())
                     except (ValueError, TypeError, OverflowError):
-                        raise ConnectorError('Checkbook invalid Retry-After; retry later') from None
+                        raise limit_error('Checkbook invalid Retry-After; retry later') from None
                 import math
                 if not math.isfinite(delay) or delay > 60:
-                    raise ConnectorError('Checkbook requests a long retry delay; retry later')
+                    raise limit_error('Checkbook requests a long retry delay; retry later')
         except (URLError, TimeoutError, OSError) as exc:
             if attempt == settings.retries:
                 raise ConnectorError(f'Checkbook transport failure ({type(exc).__name__})') from None
@@ -96,8 +101,9 @@ class CheckbookConnector:
     def __init__(self, settings, *, fetch=fetch_xml, sleep=time.sleep, now=None):
         self.settings, self.fetch, self.sleep = settings, fetch, sleep
         today = (now or datetime.now(timezone.utc)).date()
-        self.since = settings.registration_after or (today - timedelta(days=settings.days)).isoformat()
-        self.until = settings.registration_before or today.isoformat()
+        start, end = scope_dates(settings, today)
+        self.since = settings.registration_after or start.isoformat()
+        self.until = settings.registration_before or end.isoformat()
         if self.since > self.until:
             raise ValueError('Checkbook registration range is reversed')
         self.metadata = dict(access_method='official anonymous XML POST API', endpoint=ENDPOINT,
@@ -140,8 +146,8 @@ class CheckbookConnector:
     def _rows(self):
         offset, scanned = 1, 0
         seen = set()
-        while scanned < self.settings.limit:
-            size = min(self.settings.page_size, self.settings.limit-scanned)
+        while scanned < self.settings.record_limit:
+            size = min(self.settings.page_size, self.settings.record_limit-scanned)
             total, rows = self.fetch(self.request(offset,size), self.settings)
             if len(rows) > size or scanned + len(rows) > total or (not rows and scanned < total):
                 raise ConnectorError('Checkbook inconsistent page')
@@ -162,7 +168,7 @@ class CheckbookConnector:
                 return
             if len(rows) < size:
                 raise ConnectorError('Checkbook truncated page; earlier rows retained')
-            if scanned < self.settings.limit:
+            if scanned < self.settings.record_limit:
                 self.sleep(self.settings.request_interval)
         self.metadata['limit_reached'] = True
 

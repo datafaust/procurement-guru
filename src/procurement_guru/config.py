@@ -48,6 +48,11 @@ class Settings:
     report_dir: str = 'data/reports'
     enabled: bool = True
     days: int = 30
+    exhaustive: bool = False
+    max_records: int = 100_000  # Hard scan ceiling, also in exhaustive mode.
+    start_date: str | None = None  # Inclusive source-calendar publication date.
+    end_date: str | None = None    # Inclusive; defaults to source-calendar today.
+    partition_days: int | None = None  # SAM only; non-overlapping windows.
     limit: int = 100
     page_size: int = 100
     timeout: float = 30.0
@@ -55,6 +60,21 @@ class Settings:
     request_interval: float = 0.25
 
     def __post_init__(self):
+        from datetime import date
+        if type(self.exhaustive) is not bool:
+            raise ValueError('exhaustive must be boolean')
+        if type(self.max_records) is not int or self.max_records < 1:
+            raise ValueError('max_records must be a positive integer')
+        for value in (self.start_date, self.end_date):
+            if value is not None:
+                if not isinstance(value, str) or date.fromisoformat(value).isoformat() != value:
+                    raise ValueError('scope dates must use YYYY-MM-DD')
+        if self.start_date and self.end_date and self.start_date > self.end_date:
+            raise ValueError('scope date range is reversed')
+        if self.partition_days is not None and (type(self.partition_days) is not int or not 1 <= self.partition_days <= 365):
+            raise ValueError('partition_days must be between 1 and 365')
+        if self.partition_days is not None and not isinstance(self, SAMSettings):
+            raise ValueError('historical partitions are currently supported for SAM only')
         if type(self.enabled) is not bool:
             raise ValueError('enabled must be boolean')
         for key in ('days', 'limit', 'page_size'):
@@ -69,6 +89,11 @@ class Settings:
             raise ValueError('timeout must be finite and between 0 and 120 seconds')
         if not math.isfinite(self.request_interval) or self.request_interval < 0:
             raise ValueError('request_interval must be finite and nonnegative')
+
+
+    @property
+    def record_limit(self):
+        return self.max_records if self.exhaustive else self.limit
 
 
 @dataclass(frozen=True)
@@ -130,6 +155,8 @@ class NYSCRSettings(Settings):
 
     def __post_init__(self):
         super().__post_init__()
+        if self.start_date or self.end_date:
+            raise ValueError('NYSCR local email processing has no date-window filter')
         if self.inbox_dir is not None and (not isinstance(self.inbox_dir, str) or not self.inbox_dir.strip()):
             raise ValueError('NYSCR inbox_dir must be a nonempty local path')
 
@@ -155,6 +182,7 @@ class UNDPSettings(Settings):
 @dataclass(frozen=True)
 class SAMSettings(Settings):
     max_requests: int = 10
+    verified_request_budget: int | None = None
     ptypes: tuple[str, ...] = ()
     naics: tuple[str, ...] = ()
     psc: tuple[str, ...] = ()
@@ -166,7 +194,9 @@ class SAMSettings(Settings):
         import re
         if type(self.max_requests) is not int or not 1 <= self.max_requests <= 100:
             raise ValueError('SAM max_requests must be between 1 and 100')
-        if self.days > 365:
+        if self.verified_request_budget is not None and (type(self.verified_request_budget) is not int or self.verified_request_budget < 1):
+            raise ValueError('verified_request_budget must be a positive remaining request allowance')
+        if self.days > 365 and not (self.exhaustive and self.partition_days):
             raise ValueError('SAM days must be <= 365')
         for key, pattern in [('ptypes', r'[uparsogki]'), ('naics', r'\d{6}'), ('psc', r'[A-Z0-9]{1,4}')]:
             values = getattr(self, key)
@@ -178,11 +208,11 @@ class SAMSettings(Settings):
             raise ValueError('SAM zip must be five digits')
 
 
-def load_settings(path: str | None = None, *, source: str = 'nyc') -> Settings:
+def load_settings(path: str | None = None, *, source: str | None = 'nyc') -> Settings:
     load_environment()
     path = path or os.environ.get('PROCUREMENT_GURU_CONFIG')
     data = tomllib.loads(Path(path).read_text()) if path else {}
-    options = dict(data.get(source, {}))
+    options = dict(data.get(source, {})) if source is not None else {}
     if source == 'world_bank':
         options.setdefault('enabled', False)
     if source == 'undp':
@@ -195,3 +225,32 @@ def load_settings(path: str | None = None, *, source: str = 'nyc') -> Settings:
                     data.get('database', {}).get('path', Settings.db),
                     profile=os.environ.get('PROCUREMENT_GURU_PROFILE') or data.get('assessment', {}).get('profile'),
                     report_dir=data.get('assessment', {}).get('report_dir', Settings.report_dir), **options)
+
+
+@dataclass(frozen=True)
+class NightlySettings:
+    # Explicit nightly selection is independent of browser enabled flags.
+    sources: tuple[str, ...] | None = None
+    sam_request_budget: int | None = None
+    sam_budget_date: str | None = None
+
+    def __post_init__(self):
+        from datetime import date
+        from procurement_guru.connectors.registry import LIVE_SOURCES
+        if self.sources is not None:
+            if (not isinstance(self.sources, (tuple, list)) or not self.sources
+                    or any(not isinstance(name, str) or name not in LIVE_SOURCES for name in self.sources)
+                    or len(set(self.sources)) != len(self.sources)):
+                raise ValueError('nightly sources must be a nonempty, unique list of registered sources')
+        if self.sam_request_budget is not None and (type(self.sam_request_budget) is not int or self.sam_request_budget < 1):
+            raise ValueError('nightly sam_request_budget must be a positive verified daily allocation')
+        if self.sam_budget_date is not None:
+            if not isinstance(self.sam_budget_date, str) or date.fromisoformat(self.sam_budget_date).isoformat() != self.sam_budget_date:
+                raise ValueError('nightly sam_budget_date must use YYYY-MM-DD (UTC)')
+
+
+def load_nightly_settings(path: str | None = None) -> NightlySettings:
+    load_environment()
+    path = path or os.environ.get('PROCUREMENT_GURU_CONFIG')
+    data = tomllib.loads(Path(path).read_text()) if path else {}
+    return NightlySettings(**data.get('nightly', {}))

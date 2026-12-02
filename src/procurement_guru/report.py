@@ -2,6 +2,8 @@
 from datetime import datetime, timezone
 import html
 import json
+import os
+import tempfile
 from pathlib import Path
 import re
 
@@ -17,7 +19,7 @@ def md(value) -> str:
     return re.sub(r'([\\`*_{\[\]()#+.!|>~-])', r'\\\1', value).replace('\n', ' ')
 
 
-def render_report(db, profile, limit=10, now=None, source=None) -> str:
+def render_report(db, profile, limit=10, now=None, source=None, batch=None) -> str:
     now = now or datetime.now(timezone.utc)
     rows = redact_credentials(db.all(source))
     current, unavailable = [], 0
@@ -40,6 +42,22 @@ def render_report(db, profile, limit=10, now=None, source=None) -> str:
              f'expired: {sum(a["expired"] for _, a in current)}; '
              f'insufficient information: {sum(a["relevance"] == "INSUFFICIENT INFORMATION" for _, a in current)}.',
              '', '## Data coverage and source issues', '']
+    if source is None:
+        if batch is None:
+            saved = db.connection.execute("SELECT id,started_at,parameters,results,status,ended_at FROM operations WHERE kind='nightly' ORDER BY id DESC LIMIT 1").fetchone()
+            if saved:
+                batch = json.loads(saved['results'])
+                # A process can exit between inserting the operation and saving initial results.
+                batch.setdefault('id', saved['id'])
+                batch.setdefault('started_at', saved['started_at'])
+                batch.setdefault('status', saved['status'])
+                batch.setdefault('sources', {})
+                batch.setdefault('planned_sources', json.loads(saved['parameters']).get('sources', []))
+                if saved['status'] == 'failed':
+                    batch['status'] = 'failed'
+                batch['ended_at'] = saved['ended_at']
+        if batch:
+            lines += batch_summary(redact_credentials(batch))
     for summary in stats['sources']:
         if source and summary['source'] != source:
             continue
@@ -79,6 +97,13 @@ def render_report(db, profile, limit=10, now=None, source=None) -> str:
     for run in runs:
         run = redact_credentials(run)
         metadata = json.loads(run['metadata'])
+        detail = metadata.get('coverage_result')
+        if detail:
+            lines.append(f'- Coverage {md(run["source"])}: {md(detail["state"])}; scope {md(detail["scope"])}; '
+                         f'traversal exhausted: {detail["traversal_exhausted"]}; upstream {md(detail["upstream"])}; '
+                         f'reason {md(detail["reason"])}; mode {md(metadata.get("ingestion_mode"))}.')
+            if 'details' in detail:
+                lines.append(f'- UNDP detail enrichment (separate from listing coverage): {md(json.dumps(detail["details"]))}.')
         coverage = (f"publication window {metadata.get('query_start', 'not recorded')} to "
                     f"{metadata.get('query_end_exclusive', metadata.get('query_end_inclusive', 'not recorded'))} "
                     f"{'inclusive' if 'query_end_inclusive' in metadata else 'exclusive'}; "
@@ -188,9 +213,50 @@ def render_report(db, profile, limit=10, now=None, source=None) -> str:
     return '\n'.join(lines) + '\n'
 
 
-def write_report(db, profile, directory: str, limit=10, source=None) -> Path:
+def batch_summary(batch):
+    lines = ['', '### Nightly batch summary', '',
+             f'Batch {batch["id"]}; ingestion/assessment outcome: **{md(batch["status"])}**; '
+             f'started {md(batch["started_at"])}; ended {md(batch.get("ended_at"))}.',
+             'Completion and report-write errors are recorded in the CLI JSON and Operations history.', '',
+             '| Source | Import | Coverage | Upstream | Fetched / inserted / updated / rejected |',
+             '| --- | --- | --- | --- | --- |']
+    for name, result in batch['sources'].items():
+        coverage = result.get('coverage', {})
+        lines.append(f'| {md(name)} | {md(result["status"])} | {md(coverage.get("state"))} | '
+                     f'{md(coverage.get("upstream"))} | {result["fetched"]} / {result["inserted"]} / '
+                     f'{result["updated"]} / {result["rejected"]} |')
+    missing = [name for name in batch.get('planned_sources', []) if name not in batch['sources']]
+    if missing:
+        lines += ['', 'Sources not completed: ' + md(', '.join(missing)) + '.']
+    lines.append('')
+    for name, result in batch['sources'].items():
+        for error in result.get('errors', []):
+            lines.append(f'- {md(name)}: {md(error)}')
+    budget = batch.get('sam_budget')
+    if budget:
+        lines += ['', f'SAM budget ({md(budget["date"])} UTC): daily allocation {budget["daily_allocation"]}; '
+                  f'previously charged {budget["previously_charged"]}; reserved {budget["reserved"]}; '
+                  f'charged this batch {budget["charged"]}; uncertain usage {budget["uncertain"]}.']
+    lines += [f'- {md(message)}' for message in [*batch.get('warnings', []), *batch.get('errors', [])]]
+    if batch.get('error'):
+        lines.append('- ' + md(batch['error']))
+    return lines + ['']
+
+
+def write_report(db, profile, directory: str, limit=10, source=None, batch=None) -> Path:
     now = datetime.now(timezone.utc)
     path = Path(directory) / (now.date().isoformat() + (f'-{source}' if source else '') + '.md')
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render_report(db, profile, limit, now, source), encoding='utf-8')
+    if path.is_symlink():
+        raise ValueError('Report target is a symbolic link')
+    content = render_report(db, profile, limit, now, source, batch)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(content)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
     return path

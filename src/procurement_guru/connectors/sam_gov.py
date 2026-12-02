@@ -15,7 +15,7 @@ from urllib.parse import urlencode, quote, quote_plus
 from urllib.request import Request, HTTPRedirectHandler, build_opener
 
 from procurement_guru.config import SAMSettings
-from procurement_guru.connectors.base import ConnectorError
+from procurement_guru.connectors.base import ConnectorError, QuotaExhausted, UpstreamUnavailable, scope_dates
 from procurement_guru.normalize import clean, normalize_record, parse_date, safe_url
 
 ENDPOINT = 'https://api.sam.gov/opportunities/v2/search'
@@ -57,6 +57,10 @@ def fetch_json(url, settings, *, opener=None, sleep=time.sleep):
                 return json.loads(payload)
         except HTTPError as exc:
             code = exc.code
+            if code in {401, 403}:
+                raise UpstreamUnavailable(f'SAM HTTP {code} access denied; verify key and account access') from None
+            if code == 429:
+                raise QuotaExhausted('SAM HTTP 429; quota exhausted; no retry attempted') from None
             if code not in {500, 502, 503, 504} or attempt == settings.retries:
                 raise ConnectorError(f'SAM HTTP {code}; check credentials/quota or retry later; earlier pages retained') from None
             retry = exc.headers.get('Retry-After') if exc.headers else None
@@ -118,11 +122,12 @@ class SAMConnector:
     def __init__(self, settings: SAMSettings, *, fetch=fetch_json, sleep=time.sleep, now=None):
         self.settings, self.fetch, self.sleep = settings, fetch, sleep
         today = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).date()
-        self.since = today - timedelta(days=settings.days)
-        self.until = today
+        self.since, self.until = scope_dates(settings, today)
+        if (self.until - self.since).days > 365 and not (settings.exhaustive and settings.partition_days):
+            raise ValueError('SAM scope exceeds one year; use exhaustive mode with partition_days')
         self.metadata = {'access_method': 'SAM Opportunities v2 JSON API', 'endpoint': ENDPOINT,
                          'documentation': DOCUMENTATION, 'live_validation': 'pending',
-                         'query_start': self.since.isoformat(), 'query_end_inclusive': today.isoformat(),
+                         'query_start': self.since.isoformat(), 'query_end_inclusive': self.until.isoformat(),
                          'limit': settings.limit, 'page_size': settings.page_size, 'next_page': 0,
                          'complete_window': False, 'limit_reached': False, 'records_received': 0, 'duplicates_skipped': 0,
                          'filters': {k: getattr(settings, k) for k in ('ptypes', 'naics', 'psc', 'state', 'zip')},
@@ -131,23 +136,41 @@ class SAMConnector:
     def records(self):
         secret = os.environ.get('SAM_API_KEY', '').strip()
         if not secret:
-            raise ConnectorError('SAM_API_KEY is required for SAM API access; configure it in your environment')
+            raise UpstreamUnavailable('SAM_API_KEY is required for SAM API access; configure it in your environment')
+        if self.settings.exhaustive and self.settings.verified_request_budget is None:
+            raise UpstreamUnavailable('Exhaustive SAM access requires verified_request_budget from the remaining account allowance')
+        # Verified allocations have no hidden retries: one search attempt is one HTTP call.
+        protected = self.settings.exhaustive or self.settings.verified_request_budget is not None
+        transport = replace(self.settings, retries=0) if protected else self.settings
+        budget = min(self.settings.max_requests, self.settings.verified_request_budget or self.settings.max_requests)
+        self.metadata.update(request_budget=budget, retries_per_search=transport.retries)
         # Single-value code parameters: explicit bounded union, not undocumented comma syntax.
         queries = [(n, c) for n in (self.settings.naics or (None,)) for c in (self.settings.psc or (None,))]
         if len(queries) > 25:
             raise ConnectorError('SAM filter combinations exceed 25; narrow the configured search')
+        partitions = []
+        start = self.since
+        while start <= self.until:
+            end = min(self.until, start + timedelta(days=(self.settings.partition_days or 366) - 1))
+            partitions.append((start, end))
+            start = end + timedelta(days=1)
+        # Newest partition first; duplicate identities from union searches use the first sighting.
+        queries = [(start, end, n, c) for start, end in reversed(partitions) for n, c in queries]
+        self.metadata.update(partitions=[{'start':a.isoformat(), 'end':b.isoformat()} for a,b in reversed(partitions)],
+                             partitions_completed=0)
         fetched, seen = 0, set()
-        size = min(self.settings.page_size, self.settings.limit)
+        size = min(self.settings.page_size, self.settings.record_limit)
         requests = 0
-        for query_index, (naics, psc) in enumerate(queries):
+        for query_index, (start, end, naics, psc) in enumerate(queries):
             self.metadata.update(query_index=query_index, next_page=0)
             page = 0
-            while fetched < self.settings.limit:
-                if requests >= self.settings.max_requests:
-                    raise ConnectorError('SAM request budget reached; window incomplete; earlier pages retained')
+            query_seen = set()
+            while fetched < self.settings.record_limit:
+                if requests >= budget:
+                    raise QuotaExhausted('SAM request budget reached; window incomplete; earlier pages retained')
                 if requests:
                     self.sleep(self.settings.request_interval)
-                params = {'postedFrom': self.since.strftime('%m/%d/%Y'), 'postedTo': self.until.strftime('%m/%d/%Y'),
+                params = {'postedFrom': start.strftime('%m/%d/%Y'), 'postedTo': end.strftime('%m/%d/%Y'),
                           'limit': size, 'offset': page, 'api_key': secret}
                 for key, value in [('ptype', self.settings.ptypes), ('ncode', naics), ('ccode', psc),
                                    ('state', self.settings.state), ('zip', self.settings.zip)]:
@@ -156,9 +179,9 @@ class SAMConnector:
                 # Count attempted search calls, including failed calls. Retries may add HTTP calls.
                 self.metadata['search_attempts'] = requests + 1
                 # Never retain a request URL, response envelope links, or exception text.
-                payload = self.fetch(ENDPOINT + '?' + urlencode(params, doseq=True), self.settings)
                 requests += 1
                 self.metadata['requests'] = requests
+                payload = self.fetch(ENDPOINT + '?' + urlencode(params, doseq=True), transport)
                 if not isinstance(payload, dict):
                     raise ConnectorError('SAM response must be an object')
                 rows = payload.get('opportunitiesData')
@@ -177,18 +200,24 @@ class SAMConnector:
                     record_id = row.get('noticeId') if isinstance(row, dict) else None
                     # Safely isolate malformed IDs in normalize rather than in pagination.
                     if isinstance(record_id, str) and record_id:
+                        if record_id in query_seen:
+                            raise ConnectorError('SAM repeated notice ID within query; coverage unverified')
+                        query_seen.add(record_id)
                         if record_id in seen:
                             self.metadata['duplicates_skipped'] += 1
                             continue
                         seen.add(record_id)
                     fetched += 1
                     yield row
-                    if fetched >= self.settings.limit:
+                    if fetched >= self.settings.record_limit:
                         self.metadata['limit_reached'] = True
                         if row_index + 1 == len(rows):
                             self.metadata['next_page'] = page + 1
-                        self.metadata['complete_window'] = (query_index + 1 == len(queries) and
-                                                            row_index + 1 == len(rows) and (page + 1) * size >= total)
+                        query_complete = row_index + 1 == len(rows) and (page + 1) * size >= total
+                        if query_complete:
+                            self.metadata['queries_completed'] = query_index + 1
+                            self.metadata['partitions_completed'] = (query_index + 1) // (len(queries) // len(partitions))
+                        self.metadata['complete_window'] = query_index + 1 == len(queries) and query_complete
                         return
                 page += 1
                 self.metadata.update(next_page=page, requests=requests, query_index=query_index)
@@ -196,6 +225,8 @@ class SAMConnector:
                     break
                 if len(rows) < size:
                     raise ConnectorError('SAM short page before reported total; earlier pages retained')
+            self.metadata['queries_completed'] = query_index + 1
+            self.metadata['partitions_completed'] = (query_index + 1) // (len(queries) // len(partitions))
         self.metadata['complete_window'] = True
 
     def normalize(self, record, retrieved_at):
@@ -266,7 +297,9 @@ class SAMFixtureConnector(SAMConnector):
             raise ConnectorError('Cannot read SAM fixture JSON array') from None
         if not isinstance(rows, list):
             raise ConnectorError('SAM fixture must be a JSON array')
-        yield from rows[:self.settings.limit]
+        self.metadata.update(complete_window=len(rows) <= self.settings.record_limit,
+                             limit_reached=len(rows) > self.settings.record_limit)
+        yield from rows[:self.settings.record_limit]
 
     def normalize(self, record, retrieved_at):
         result = super().normalize(record, retrieved_at)

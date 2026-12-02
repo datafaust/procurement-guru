@@ -9,7 +9,7 @@ import time
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
 
-from procurement_guru.connectors.base import ConnectorError
+from procurement_guru.connectors.base import ConnectorError, scope_dates
 from procurement_guru.connectors.bulk import read_bulk
 from procurement_guru.normalize import clean, normalize_record, parse_date
 
@@ -228,8 +228,7 @@ class UNDPConnector:
         self.detail_reader = detail_reader if detail_reader is not None else (fetch_html if getattr(settings, 'detail_limit', 0) > 0 else None)
         self.now = now
         today = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).date()
-        self.start = today - timedelta(days=settings.days)
-        self.end = today
+        self.start, self.end = scope_dates(settings, today)
         self.metadata = dict(access_method='authorized public listing HTML; one request per run',
             endpoint=ENDPOINT, limit=settings.limit, query_start=self.start.isoformat(),
             query_end_inclusive=self.end.isoformat(), complete_window=False, limit_reached=False,
@@ -315,9 +314,9 @@ class UNDPConnector:
                 selected.append(row)
         selected.sort(key=lambda r: (source_date(r['published'])[0] or '', r['id']), reverse=True)
         self.metadata.update(snapshot_records=len(rows), matching_records=len(selected),
-            limit_reached=len(selected) > self.settings.limit, complete_window=False,
-            snapshot_selection_complete=len(selected) <= self.settings.limit)
-        yield from selected[:self.settings.limit]
+            limit_reached=len(selected) > self.settings.record_limit, complete_window=False,
+            snapshot_selection_complete=len(selected) <= self.settings.record_limit)
+        yield from selected[:self.settings.record_limit]
 
     def normalize(self, record, retrieved_at):
         record_id = clean(record.get('id'))

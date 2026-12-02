@@ -27,7 +27,7 @@ def parse_filters(values):
     """Bound user input before constructing any queries; SQL values are parameters."""
     allowed = {'search', 'source', 'agency', 'type', 'min_score', 'relevance', 'service',
                'eligibility', 'status', 'review', 'freshness', 'sort', 'page', 'per_page',
-               'deadline_after', 'deadline_before', 'selection', 'imported_after', 'evidence', 'investigation'}
+               'deadline_after', 'deadline_before', 'selection', 'imported_after', 'evidence', 'investigation', 'published_after', 'published_before', 'actionability'}
     result = {key: values.get(key, '').strip() for key in allowed}
     if any(len(v) > 300 for v in result.values()):
         raise ValueError('Filter values must be <=300 characters')
@@ -36,10 +36,11 @@ def parse_filters(values):
                          ('freshness', ('current', 'stale', 'unassessed')),
                          ('evidence', ('sparse', 'scope_text_present')),
                          ('investigation', ('scope_check', 'metadata_check', 'routine')),
+                         ('actionability', ('bid', 'monitor', 'partner_intel', 'unknown')),
                          ('sort', SORTS), ('selection', ('primary', 'partner'))]:
         if result[key] and result[key] not in choices:
             raise ValueError(f'Invalid {key} filter')
-    for key in ('deadline_after', 'deadline_before', 'imported_after'):
+    for key in ('deadline_after', 'deadline_before', 'imported_after', 'published_after', 'published_before'):
         if result[key]:
             from datetime import date
             result[key] = date.fromisoformat(result[key]).isoformat()
@@ -52,6 +53,8 @@ def parse_filters(values):
     result['sort'] = result['sort'] or 'score'
     if result['deadline_after'] and result['deadline_before'] and result['deadline_after'] > result['deadline_before']:
         raise ValueError('Deadline after must not exceed deadline before')
+    if result['published_after'] and result['published_before'] and result['published_after'] > result['published_before']:
+        raise ValueError('Publication after must not exceed publication before')
     return result
 
 
@@ -85,7 +88,7 @@ class Explorer:
                 'evidence': current.get('evidence_completeness'),
                 'investigation': current.get('investigation_priority')}
 
-    def query(self, f, *, shortlist=False):
+    def query(self, f, *, shortlist=False, complete=False):
         conditions, params = [], []
         def add(sql, *values):
             conditions.append(sql)
@@ -94,6 +97,11 @@ class Explorer:
             return f"json_extract(view,'$.{key}')"
         if f['imported_after']:
             add('substr(first_seen_at,1,10)>=?', f['imported_after'])
+        for key, comparison in [('published_after', '>='), ('published_before', '<=')]:
+            if f[key]:
+                add(f'substr(published_at,1,10){comparison}?', f[key])
+        if f['actionability']:
+            add(f"{view('actionability')}=?", f['actionability'])
         if f['source']:
             add('source=?', f['source'])
         if f['agency']:
@@ -130,10 +138,13 @@ class Explorer:
         count = self.db.connection.execute(self.cte + ' SELECT count(*) FROM records' + where, params).fetchone()[0]
         pages = max(1, (count + f['per_page'] - 1) // f['per_page'])
         page = min(f['page'], pages)
-        rows = [dict(r) for r in self.db.connection.execute(self.cte + ''' SELECT id,title,agency,source,
-            notice_url,published_at,due_at,due_precision,source_timezone,last_seen_at,review_state,notes,
-            next_action,view FROM records''' + where + f' ORDER BY {SORTS[f["sort"]]} LIMIT ? OFFSET ?',
-            (*params, f['per_page'], (page-1)*f['per_page']))]
+        columns = ('*' if complete else 'id,title,agency,source,notice_url,published_at,due_at,'
+                   'due_precision,source_timezone,last_seen_at,review_state,notes,next_action,view')
+        pagination = '' if complete else ' LIMIT ? OFFSET ?'
+        arguments = params if complete else (*params, f['per_page'], (page-1)*f['per_page'])
+        rows = [dict(r) for r in self.db.connection.execute(
+            self.cte + f' SELECT {columns} FROM records' + where +
+            f' ORDER BY {SORTS[f["sort"]]}' + pagination, arguments)]
         for row in rows:
             row.update(json.loads(row.pop('view')))
         return {'rows': rows, 'total': count, 'pages': pages, 'page': page}

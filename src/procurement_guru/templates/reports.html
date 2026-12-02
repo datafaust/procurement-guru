@@ -1,5 +1,28 @@
 {% extends 'base.html' %}{% block title %}Reports{% endblock %}{% block content %}
-<h1>Shortlist reports</h1><section class="panel"><form method="post" action="{{ url_for('operation_history') }}" class="filter-grid"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="kind" value="report">
+<h1>Reports and exports</h1>
+<p>Exports read stored data only. All sources and technical scores are included by default, with awards and subcontracting intelligence. Historical closed solicitations are optional. Missing or stale assessments remain visible. No record limit.</p>
+<form method="get" class="panel filter-grid" id="export-form">
+<input type="hidden" name="generate" value="1">
+{% if export_options.explorer %}<input type="hidden" name="explorer" value="1"><p>Exporting all matching Explorer results, across every page.</p>{% endif %}
+{% for key in ['search','agency','relevance','eligibility','review','freshness','service','evidence','investigation','selection','sort','imported_after'] %}{% if export_options[key] %}<input type="hidden" name="{{ key }}" value="{{ export_options[key] }}">{% endif %}{% endfor %}
+<label>Source<select name="source"><option value="">All sources (default)</option>{% for name in export_sources %}<option {% if export_options.source == name %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+<label>Opportunity type<input name="type" value="{{ export_options.type }}" placeholder="All types"></label>
+<label>Status<select name="status"><option value="">All statuses</option>{% for name in statuses %}<option {% if export_options.status == name %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+<label>Actionability<select name="actionability"><option value="">All</option>{% for name in ['bid','monitor','partner_intel','unknown'] %}<option {% if export_options.actionability == name %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+{% for key, label in [('published_after','Published on/after'),('published_before','Published on/before'),('deadline_after','Deadline on/after'),('deadline_before','Deadline on/before')] %}<label>{{ label }}<input type="date" name="{{ key }}" value="{{ export_options[key] }}"></label>{% endfor %}
+<label>Minimum technical score<input type="number" name="min_score" min="0" max="100" value="{{ export_options.min_score if export_options.min_score is not none else '' }}" placeholder="No minimum"></label>
+{% for key, label in [('historical','Include historical / closed'),('awards','Include awards'),('subcontracting','Include subcontracting intelligence'),('full_database','Full database (overrides selection filters)')] %}<label>{{ label }}<select name="{{ key }}"><option value="1" {% if export_options[key] %}selected{% endif %}>Yes</option><option value="0" {% if not export_options[key] %}selected{% endif %}>No</option></select></label>{% endfor %}
+{% for key, choices in [('format',['markdown','jsonl']),('detail',['compact','detailed']),('split',['none','source','category'])] %}<label>{{ key|title }}<select name="{{ key }}">{% for choice in choices %}<option {% if export_options[key] == choice %}selected{% endif %}>{{ choice }}</option>{% endfor %}</select></label>{% endfor %}
+<label>Approximate token budget per file (optional)<input name="token_budget" type="number" min="0" value="{{ export_options.token_budget or '' }}"></label>
+<button type="submit">Generate Report</button><button type="submit" name="download" value="1">Download Report</button>
+</form>
+<section class="panel"><h2>Export preview</h2><p>{{ export.count }} records · {{ export.bytes }} bytes · approximately {{ export.approximate_tokens }} tokens (UTF-8 bytes / 4; tokenizer dependent) · {{ export.files|length }} files.</p>
+<pre>{{ export.counts|as_json }}</pre>{% for warning in export.warnings %}<p>{{ warning }}</p>{% endfor %}
+{% if generated %}<button type="button" id="copy-report">Copy to Clipboard</button><span id="copy-status" role="status"></span>
+{% for filename, content in export.files.items() %}<details><summary>{{ filename }}</summary><textarea class="export-content" readonly rows="20" aria-label="{{ filename }}">{{ content }}</textarea></details>{% endfor %}
+{% else %}<p>Generate a report to read or copy its contents.</p>{% endif %}</section>
+<script src="{{ url_for('static', filename='reports.js') }}" defer></script>
+<h2>Daily shortlist reports</h2><section class="panel"><form method="post" action="{{ url_for('operation_history') }}" class="filter-grid"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="kind" value="report">
 <label>Source<select name="source"><option value="all">Combined</option>{% for name in live_sources %}<option>{{ name }}</option>{% endfor %}</select></label>
 <label>Maximum entries per section<input name="report_limit" type="number" min="1" max="100" value="10" required></label><button>Generate Markdown report</button></form>
 <p>Reports reuse current assessments. Assess new/stale records first. Same-day reports for the same source replace the previous file. View as plain text or download Markdown.</p></section>

@@ -1200,3 +1200,72 @@ and updated 166 while preserving existing reviewer decisions. SAM/NYSCR remained
 unavailable and World Bank coverage was partial; the report exposes those issues.
 Local deployment configuration and version details are in ignored `data/nightly/`.
 New deployments still require the documented installation and verification steps.
+
+## Comprehensive opportunity exports
+
+Use **Reports and exports** in the browser for a read-only export of stored data.
+All sources, all technical scores (including zero), unknown deadlines and missing
+assessments are included by default, together with award and subcontracting
+intelligence. Closed solicitations require **Include historical / closed**.
+**Full database** overrides selection filters and exports every stored opportunity,
+including historical records and human skip/submitted decisions, without a record cap.
+The Explorer's **Export current filtered Explorer results** link preserves its
+selection across every page, including closed records. A shortlist link preserves
+its human-review selection. Generate previews counts, UTF-8 bytes and approximate
+tokens; download returns one file or a ZIP of split files with a manifest. Copy
+copies the generated content; if browser clipboard permissions are unavailable,
+select the preview text or download it. The daily capped shortlist remains available.
+
+Equivalent automated commands (no browser, AI or network required):
+
+```bash
+# Default potentially actionable and award-intelligence selection; no score floor
+procurement-guru export --format markdown --output-dir data/exports/daily
+# Explicit complete database, including history, with full source evidence
+procurement-guru export --full-database --detail detailed --format jsonl --output-dir data/exports/full
+# Same filters and current-assessment score semantics as Explorer
+procurement-guru export --explorer --source nyc --status open --actionability bid --min-score 0 --published-after 2026-11-01 --deadline-before 2027-01-31
+# Split complete data into standalone files by source or category, optionally by size
+procurement-guru export --full-database --split source --token-budget 24000 --output-dir data/exports/split
+procurement-guru export --historical --split category --format jsonl
+```
+
+CLI and UI share source/type/status/actionability, publication/deadline date,
+minimum technical score, and Explorer search/review/freshness/evidence filters.
+CLI `--no-awards` and `--no-subcontracting` exclude those categories in normal
+selection; `--explorer` uses exactly the Explorer selection instead. Omit
+`--min-score` to retain unassessed/stale records. Explicit `--min-score 0`, like
+Explorer, requires a **current** assessment and therefore excludes unknown scores.
+Dates are inclusive source calendar dates; no precise deadline time is inferred.
+
+Markdown starts with counts, applied filters, source freshness and coverage errors,
+then deadline, relevance, sparse-evidence, award and human-review indexes and
+records grouped by opportunity category. JSONL begins with an `export_metadata`
+line, followed by one `opportunity` object per record. `null` / `not stated` means
+missing, never a confirmed negative. Both levels retain full available scope,
+assessment evidence, notes, contacts and attachment references. Compact removes
+redundant source fields and assessment bookkeeping; detailed retains the normalized
+record, full assessment and latest stored source payload. Checkbook records also
+include published award facts and distinct historical subcontract evidence.
+Technical relevance is not eligibility or a comprehensive commercial bid score.
+
+Exports reflect a consistent SQLite read snapshot. They never acquire documents,
+refresh sources, reassess, or modify opportunities/reviews. Stale assessment findings
+remain labeled historical evidence; their scores are not treated as current.
+All registered sources are listed for coverage, including sources with no stored
+records or successful refresh. Stored data cannot establish complete market coverage.
+Individual consulting categorization requires an explicit source designation;
+ambiguous notices stay in the other categories for manual review.
+
+Sizes/tokens are estimates (UTF-8 bytes divided by four), not tokenizer guarantees.
+Splitting never divides or truncates a record; an indivisible record or metadata
+larger than the target produces an explicit warning. Split files have per-file counts;
+the manifest has overall counts, bytes, token estimates and warnings. Exports are
+built in memory, so very large databases require proportionate RAM and processing
+time. Existing filenames in the selected export directory are atomically replaced;
+use a fresh directory per run to keep snapshots and avoid mixing old split files.
+Known API credential values and credential-shaped fields/text/URL parameters are
+redacted, and configuration/environment contents are never exported. Review notes
+and source contacts are intentionally included: review the files before sharing
+with an external AI tool. Arbitrary unlabelled confidential prose cannot be
+identified automatically.

@@ -96,6 +96,23 @@ def parser() -> argparse.ArgumentParser:
     command.add_argument('--limit', type=positive, default=10, help='Maximum entries per report section')
     command.add_argument('--output-dir')
     command.add_argument('--source', choices=[*LIVE_SOURCES, 'fixture'])
+    command = commands.add_parser('export', help='Read-only uncapped opportunity export for independent analysis')
+    command.add_argument('--format', choices=['markdown', 'jsonl'], default='markdown')
+    command.add_argument('--detail', choices=['compact', 'detailed'], default='compact')
+    command.add_argument('--output-dir', default='data/exports')
+    command.add_argument('--full-database', action='store_true', help='Override selection filters; include all stored records')
+    command.add_argument('--historical', action='store_true')
+    command.add_argument('--no-awards', action='store_false', dest='awards', default=True)
+    command.add_argument('--no-subcontracting', action='store_false', dest='subcontracting', default=True)
+    command.add_argument('--explorer', action='store_true', help='Export exact Explorer selection, including closed records')
+    command.add_argument('--split', choices=['none', 'source', 'category'], default='none')
+    command.add_argument('--token-budget', type=positive)
+    for name in ('source', 'search', 'agency', 'type', 'status', 'actionability', 'relevance',
+                 'eligibility', 'review', 'freshness', 'service', 'evidence', 'investigation', 'selection', 'sort'):
+        command.add_argument('--' + name)
+    command.add_argument('--min-score', type=score_value)
+    for name in ('published-after', 'published-before', 'deadline-after', 'deadline-before', 'imported-after'):
+        command.add_argument('--' + name, type=iso_date)
     command = commands.add_parser('leads', help='Group technically aligned award contractor prospects')
     command.add_argument('--limit', type=positive, default=20)
     command.add_argument('--format', choices=['json','markdown'], default='json')
@@ -302,6 +319,13 @@ def main(argv=None) -> int:
                 profile = load_profile(args.profile or settings.profile)
                 path = write_report(db, profile, args.output_dir or settings.report_dir, args.limit, source=args.source)
                 emit({'report': str(path)})
+            elif args.command == 'export':
+                from procurement_guru.export import generate, write_export
+                values = {k: ('1' if v else '0') if isinstance(v, bool) else str(v)
+                          for k, v in vars(args).items() if v is not None}
+                result = generate(db, load_profile(args.profile or settings.profile), values)
+                paths = write_export(result, args.output_dir)
+                emit({**{k: v for k, v in result.items() if k != 'files'}, 'paths': paths})
             elif args.command == 'leads':
                 from procurement_guru.awards import subcontracting_leads, render_leads, CAUTION
                 groups = subcontracting_leads(db,load_profile(args.profile or settings.profile),args.limit)

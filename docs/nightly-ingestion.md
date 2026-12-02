@@ -3,12 +3,12 @@
 1. **Complete source traversal and coverage reporting (implemented here).** Explicit
    exhaustive single-source ingestion, declared scope, quota/safety boundaries,
    durable coverage results and offline regression tests.
-2. **Batch orchestration (future).** Run the source list sequentially under one
+2. **Batch orchestration (implemented).** Run the source list sequentially under one
    lock, aggregate failures, assess records and generate a report even after partial
    ingestion. Allocate remaining SAM account allowance across the batch/reruns.
 3. **Scheduling and operations (future).** Install a systemd oneshot service/timer
    for 23:00 America/New_York, missed-run handling, operational monitoring and a
-   supervised rollout. No units, cron jobs or batch command are installed here.
+   supervised rollout. No systemd units, cron jobs or schedules are installed here.
 
 ## Stage 1 source audit — 2026-12-01
 
@@ -81,8 +81,9 @@ quota guarantee.
 The budget is a **manually verified remaining allocation**, not a discovered account
 quota or an automatic daily reset. Account roles, other consumers, and earlier runs
 must be accounted for before assigning it. Do not reuse an exhausted allocation on
-rerun. This stage does not coordinate shared keys across processes or prove that a
-large historical SAM scope can finish within the actual allowance. If not, report
+rerun. Single-source ingestion does not coordinate shared keys across processes or
+prove that a large historical SAM scope can finish within the actual allowance.
+The Stage 2 nightly command uses the separate durable daily allocation described below. If not, report
 incomplete coverage and reduce scope or defer it; do not rotate credentials or evade
 quota limits. No numeric account allowance was verified during implementation.
 
@@ -167,3 +168,152 @@ repeated pages, reruns/reviewer preservation, disappearance, Checkbook versions,
 NYSCR older snapshots, explicit date bounds, leap-year partition boundaries, shared
 SAM quota/no hidden retries, snapshot-vs-detail/local-vs-upstream coverage, config/CLI
 precedence, dry runs, report output and preservation of browser bounds.
+
+
+## Stage 2 — nightly batch orchestration
+
+`procurement-guru nightly` is a synchronous command, ready for a future scheduler.
+It does not install or start any recurring job. The implementation reuses the
+source registry, Stage 1 ingestion/coverage rules, deterministic assessment and
+Markdown report. No subprocess orchestration, queue service or schema migration
+is needed; schema v3's `operations` table stores batch parameters and JSON results.
+
+### Selection, configuration and command
+
+```bash
+# All nine registered sources, using their configured scopes and filters:
+procurement-guru --config config/settings.toml nightly
+
+# An explicit subset, processed in the supplied order:
+procurement-guru --config config/settings.toml nightly --source nyc --source passport
+
+# Separate database/report directory for manual validation:
+procurement-guru --config config/settings.toml --db data/manual.sqlite3 nightly --source nyc --output-dir data/manual-reports
+```
+
+`[nightly].sources` configures the default selection; omission means all nine in
+registry order. Repeated `--source` overrides that selection. Lists must be nonempty,
+unique and contain registered source names. Browser `[source].enabled` flags do not
+control this command: selecting `nightly` explicitly authorizes its configured
+source list. No source is silently skipped because its browser flag is disabled.
+
+Every selected source uses exhaustive traversal within its own configured dates,
+filters, page size, request interval, timeout, retries and `max_records`. This command
+does not silently widen the scope to all history. Set those source sections using
+the Stage 1 audit/recommendations above. Existing explicit end dates are retained;
+otherwise end dates are frozen at batch start in the source's calendar timezone,
+so a long batch crossing midnight does not silently change later sources' windows.
+NYSCR remains a local email batch with no date-window filter. UNDP detail enrichment
+stays separately opt-in and bounded; the batch does not enable it automatically.
+Global `--db` / `--profile` and dotenv/environment precedence remain supported.
+`nightly --limit` sets report entries per section, not acquisition limits.
+
+### Execution and persistence
+
+1. Validate global nightly settings and the business profile, then acquire the
+   existing database-adjacent execution lock once. An overlapping CLI/browser/batch
+   operation fails clearly before acquisition or batch database writes.
+2. Mark interrupted prior operations/imports failed, preserving completed writes,
+   reviewer decisions and conservative SAM charges. Create a durable `nightly`
+   operation listing all planned sources.
+3. Process each selected connector sequentially. Source configuration, readiness,
+   malformed-response, quota and transport failures are recorded as source runs;
+   other selected sources continue. Source-level failures include safe messages,
+   timestamps, counters, scope and the Stage 1 coverage object.
+4. Assess pending/stale records for each selected source independently, including
+   records retained after failed refreshes. An assessment failure does not block
+   assessment of other sources or the report attempt. User decisions are preserved.
+5. Attempt a dated UTC Markdown report after ingestion/assessment, even when every
+   source failed. It includes a batch/source coverage table, errors, stale/local
+   input caveats and SAM allocation accounting. Replacement is atomic; a failed
+   write preserves the previous report and is recorded as a batch failure.
+6. Persist final results, output path and completion timestamp in Operations
+   history, print the JSON summary, then release the lock. Later ordinary combined
+   reports also include the latest nightly summary. Recovered interrupted batches
+   explicitly list planned sources whose processing was not completed.
+
+Reports keep the existing `YYYY-MM-DD.md` UTC naming convention; same-day reruns
+replace that file after successful rendering. Every batch's JSON results remain in
+Operations history. The Markdown summary's outcome/timestamp describes ingestion
+and assessment; final report-write errors and the final completion timestamp are in
+CLI JSON and Operations history. `report_path` identifies the actual CLI artifact;
+custom output directories do not change the web app's configured report directory.
+
+Sources that only processed local inputs (`nyscr`, configured PASSPort bulk files)
+never count as successful **upstream** refreshes. Their local import/coverage can be
+successful while the aggregate batch remains partial. UNDP listing completion is
+accepted only as listing-snapshot coverage; optional detail errors are separately
+visible and make the batch partial. Every source failing makes the batch failed even
+if a report of existing records can still be written.
+
+Exit codes:
+
+| Exit | Meaning |
+| --- | --- |
+| `0` | All selected imports exhausted their declared scope, upstream was attempted successfully, assessments completed and the report was written |
+| `3` | Some useful processing succeeded, but a source/assessment/detail failed, a ceiling/quota stopped traversal, or local data did not refresh upstream |
+| `1` | All imports failed, report output failed, execution lock was busy, or global settings/profile/database access failed |
+| `2` | Invalid command-line syntax |
+
+There is no `nightly --dry-run`: network reads can consume quota and must be recorded.
+Use single-source dry runs with their documented quota behavior or mocked/local-file
+validation. No live or operational-database pull was performed during implementation.
+HTTP timeouts, pacing and safety ceilings remain connector protections; no batch
+wall-clock termination, automatic whole-batch retry or new process supervisor is
+introduced. Scheduling/runtime supervision belongs to Stage 3.
+
+### SAM allocation across batches and interruptions
+
+Stage 1's `[sam].verified_request_budget` is a per-invocation setting and is **not**
+sufficient for `nightly`. Supply both:
+
+- `[nightly].sam_request_budget`: a manually verified daily allocation available to
+  this database's nightly batches, after accounting for other account consumers.
+- `[nightly].sam_budget_date`: the UTC date on which that allocation is valid.
+
+`--sam-request-budget` and `--sam-budget-date` override those nightly settings. A
+missing/stale/future date or missing API key makes SAM unavailable without issuing
+a request; other sources still run. A current date must be supplied explicitly:
+there is no automatic assertion that yesterday's account allowance reset. SAM
+requests also check the date before each transport call and stop if it has elapsed.
+
+Before SAM network access, the batch sums prior nightly charges in this SQLite
+database for that date and reserves
+`min([sam].max_requests, max(0, nightly_allocation - prior_charges))`.
+The reservation is committed to operation results **before** any request. All SAM
+partitions/code unions share this allowance and have transport retries disabled.
+A normal return replaces the charge with recorded HTTP attempts, including failed
+attempts. Unknown usage, process interruption or failure before trustworthy attempt
+counts retains the full reservation. Remaining allowance is never automatically
+refunded after an interrupted run. A rerun replays the source scope; it does not
+resume mutable page offsets or replay the entire batch automatically.
+
+Corrupt saved accounting fails closed for SAM. `:memory:` databases cannot be used
+for nightly SAM acquisition because they cannot preserve the ledger across runs.
+Increasing the declared daily allocation is an explicit assertion of additional
+verified allowance; it does not clear prior charges. Retain history/database when
+rerunning. Do not delete failed operations or create another database to evade the
+allocation. No raw API key or credential fingerprint is stored in the ledger.
+
+This ledger covers **nightly batches in one retained database**, not unrelated
+single-source CLI imports, other databases/processes, or other users of the SAM key.
+Allocate those consumers separately and verify the actual account quota/reset rules.
+The UTC validity label is a conservative local accounting boundary, not a claim that
+SAM resets its quota at UTC midnight. Account-role numeric quota and authenticated
+live interface remain unverified in this checkout. The safeguards do not guarantee
+that a broad historical scope fits the available allowance.
+
+### Offline checks for Stage 2
+
+```bash
+PYTHONPATH=src python -m pytest tests/test_nightly.py tests/test_cli.py tests/test_operations.py -q
+PYTHONPATH=src python -m pytest -q
+```
+
+Tests use synthetic connector responses, local source fixtures and temporary databases.
+Coverage includes all-nine sequencing, shared locking, configuration isolation,
+unavailable sources, partial-page failures, empty successful scans, preserved reviews,
+repeated imports, aggregate exit codes, assessment/report failures, atomic report
+replacement, dated shared quotas, failed HTTP attempts, durable reservations before
+fetch, interruption/recovery, stale budgets, malformed ledger values and local-only
+upstream caveats. Stage 3 remains unimplemented.

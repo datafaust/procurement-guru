@@ -37,6 +37,13 @@ def parser() -> argparse.ArgumentParser:
     commands = root.add_subparsers(dest='command', required=True)
     commands.add_parser('init-db', help='Initialize/version-check the database')
     commands.add_parser('sources', help='List implemented sources and access methods')
+    command = commands.add_parser('nightly', help='Sequential exhaustive ingestion, assessment and report (no scheduler)')
+    command.add_argument('--source', action='append', choices=LIVE_SOURCES,
+                         help='Explicit subset; repeat for multiple sources (default: nightly config or all nine)')
+    command.add_argument('--sam-request-budget', type=positive, help='Verified daily allocation shared by nightly reruns')
+    command.add_argument('--sam-budget-date', type=iso_date, help='UTC date of the verified SAM daily allocation')
+    command.add_argument('--output-dir')
+    command.add_argument('--limit', type=positive, default=10, help='Maximum entries per report section')
     command = commands.add_parser('ingest', help='Import source records within a declared scope')
     selection = command.add_mutually_exclusive_group(required=True)
     selection.add_argument('--source', choices=LIVE_SOURCES)
@@ -193,11 +200,18 @@ def main(argv=None) -> int:
     operation_lock = None
     try:
         ingest_source = ('sam' if args.sam_fixture else args.source or 'nyc') if args.command == 'ingest' else 'nyc'
-        settings = load_settings(args.config, source=ingest_source)
+        settings = load_settings(args.config, source=None if args.command == 'nightly' else ingest_source)
         if args.profile:
             settings = replace(settings, profile=args.profile)
         if args.db:
             settings = replace(settings, db=args.db)
+        if args.command == 'nightly':
+            from procurement_guru.nightly import run_nightly
+            result = run_nightly(settings, args.config, sources=args.source,
+                sam_request_budget=args.sam_request_budget, sam_budget_date=args.sam_budget_date,
+                output_dir=args.output_dir, report_limit=args.limit)
+            emit(result)
+            return {'success':0, 'partial':3, 'failed':1}[result['status']]
         if args.command == 'web':
             if args.port > 65535:
                 raise ValueError('port must be between 1 and 65535')

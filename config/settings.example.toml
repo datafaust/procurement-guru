@@ -104,3 +104,14 @@ request_interval = 1.0
 # Request allowance is min(max_requests, verified_request_budget); no hidden retries
 # in exhaustive SAM mode. Never assume a quota from this commented example.
 # See docs/nightly-ingestion.md for all nine sources and snapshot limitations.
+
+
+# Stage 2: batch selection is independent of source browser enabled flags.
+[nightly]
+# Omit sources to select all nine registered sources in registry order.
+sources = ["nyc", "sam", "delaware", "montgomery", "nyscr", "passport", "world_bank", "undp", "checkbook"]
+# Both SAM fields must be verified/configured before nightly SAM acquisition:
+# sam_request_budget = <verified allocation shared across this database's nightly batches>
+# sam_budget_date = "YYYY-MM-DD"  # Explicit current UTC date; never automatically reset.
+# CLI --sam-request-budget / --sam-budget-date override these fields.
+# [sam].max_requests still caps each batch; failed/interrupted reservations persist.

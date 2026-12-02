@@ -55,6 +55,18 @@ def assess_pending(db, profile, *, mode='pending', source=None):
     return result
 
 
+def recover_interrupted(db):
+    """Call only while holding the shared execution lock; preserve quota reservations."""
+    with db.connection:
+        db.connection.execute("""UPDATE operations SET status='failed',ended_at=?,
+            results=json_set(results,'$.error','Interrupted before completion; partial writes may have been retained.')
+            WHERE status IN ('queued','running')""", (utc_now(),))
+        # No operation owns the lock now. Historical running imports are uncertain too.
+        db.connection.execute("""UPDATE source_runs SET status='failed',ended_at=?,
+            errors='["Interrupted or unfinished import; coverage unknown; inspect retained records."]'
+            WHERE status='running'""", (utc_now(),))
+
+
 class Operations:
     def __init__(self, settings, profile_path=None, config_path=None):
         self.settings = settings
@@ -80,14 +92,8 @@ class Operations:
         return execution_lock(self.database)
 
     def _recover(self):
-        with Database(self.database) as db, db.connection:
-            db.connection.execute("""UPDATE operations SET status='failed',ended_at=?,
-                results=json_set(results,'$.error','Interrupted before completion; partial writes may have been retained.')
-                WHERE status IN ('queued','running')""", (utc_now(),))
-            # No operation owns the lock now. Historical running imports are uncertain too.
-            db.connection.execute("""UPDATE source_runs SET status='failed',ended_at=?,
-                errors='["Interrupted or unfinished import; coverage unknown; inspect retained records."]'
-                WHERE status='running'""", (utc_now(),))
+        with Database(self.database) as db:
+            recover_interrupted(db)
 
     def source_settings(self, source):
         if source == 'nyc':

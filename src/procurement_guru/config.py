@@ -208,11 +208,11 @@ class SAMSettings(Settings):
             raise ValueError('SAM zip must be five digits')
 
 
-def load_settings(path: str | None = None, *, source: str = 'nyc') -> Settings:
+def load_settings(path: str | None = None, *, source: str | None = 'nyc') -> Settings:
     load_environment()
     path = path or os.environ.get('PROCUREMENT_GURU_CONFIG')
     data = tomllib.loads(Path(path).read_text()) if path else {}
-    options = dict(data.get(source, {}))
+    options = dict(data.get(source, {})) if source is not None else {}
     if source == 'world_bank':
         options.setdefault('enabled', False)
     if source == 'undp':
@@ -225,3 +225,32 @@ def load_settings(path: str | None = None, *, source: str = 'nyc') -> Settings:
                     data.get('database', {}).get('path', Settings.db),
                     profile=os.environ.get('PROCUREMENT_GURU_PROFILE') or data.get('assessment', {}).get('profile'),
                     report_dir=data.get('assessment', {}).get('report_dir', Settings.report_dir), **options)
+
+
+@dataclass(frozen=True)
+class NightlySettings:
+    # Explicit nightly selection is independent of browser enabled flags.
+    sources: tuple[str, ...] | None = None
+    sam_request_budget: int | None = None
+    sam_budget_date: str | None = None
+
+    def __post_init__(self):
+        from datetime import date
+        from procurement_guru.connectors.registry import LIVE_SOURCES
+        if self.sources is not None:
+            if (not isinstance(self.sources, (tuple, list)) or not self.sources
+                    or any(not isinstance(name, str) or name not in LIVE_SOURCES for name in self.sources)
+                    or len(set(self.sources)) != len(self.sources)):
+                raise ValueError('nightly sources must be a nonempty, unique list of registered sources')
+        if self.sam_request_budget is not None and (type(self.sam_request_budget) is not int or self.sam_request_budget < 1):
+            raise ValueError('nightly sam_request_budget must be a positive verified daily allocation')
+        if self.sam_budget_date is not None:
+            if not isinstance(self.sam_budget_date, str) or date.fromisoformat(self.sam_budget_date).isoformat() != self.sam_budget_date:
+                raise ValueError('nightly sam_budget_date must use YYYY-MM-DD (UTC)')
+
+
+def load_nightly_settings(path: str | None = None) -> NightlySettings:
+    load_environment()
+    path = path or os.environ.get('PROCUREMENT_GURU_CONFIG')
+    data = tomllib.loads(Path(path).read_text()) if path else {}
+    return NightlySettings(**data.get('nightly', {}))

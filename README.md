@@ -1111,5 +1111,31 @@ expose separate coverage states for exhaustion, partial traversal, quota exhaust
 failures and unavailable access.
 
 See [the implementation, source audit and recommended nightly settings](docs/nightly-ingestion.md).
-Stage 2 will add batch orchestration; Stage 3 will add the 11 p.m. systemd schedule.
-Neither is implemented or enabled yet.
+Stage 2 adds the synchronous nightly batch command below. Stage 3's 11 p.m.
+systemd schedule remains unimplemented; no recurring jobs are enabled.
+
+## Nightly batch command (Stage 2)
+
+```bash
+procurement-guru --config config/settings.toml nightly
+# Or select a subset explicitly:
+procurement-guru --config config/settings.toml nightly --source nyc --source passport
+```
+
+The command processes all nine registry sources (or `[nightly].sources` / repeated
+`--source` overrides) sequentially under one execution lock. It uses exhaustive
+traversal of each source's configured scope, preserves existing browser enabled
+flags, continues after individual failures, assesses stored notices and attempts the
+Markdown report. JSON results persist in Operations history. Reports include source
+coverage, errors and local/stale input caveats; failed writes preserve the prior file.
+
+SAM requires a **current UTC-dated nightly allocation**, configured with
+`[nightly].sam_request_budget` and `sam_budget_date`, or supplied with
+`--sam-request-budget` / `--sam-budget-date`. Prior batches' charges are subtracted;
+interrupted runs retain their reservation. No quota is guessed or automatically reset.
+Stage 1's per-invocation SAM budget alone does not enable nightly SAM access.
+
+Exit `0` means successful scoped upstream refresh, assessment and report; `3` means
+partial coverage/processing (including local-only refresh); `1` means overall failure.
+No live ingestion or scheduling is needed to run the fixture-based tests. See the
+[Stage 2 usage, quota accounting and limitations](docs/nightly-ingestion.md#stage-2--nightly-batch-orchestration).

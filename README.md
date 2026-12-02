@@ -1117,7 +1117,8 @@ failures and unavailable access.
 
 See [the implementation, source audit and recommended nightly settings](docs/nightly-ingestion.md).
 Stage 2 adds the synchronous nightly batch command below. Stage 3 adds verified
-systemd scheduling templates and an installer; no production timer is enabled.
+systemd scheduling templates and an installer. The local production timer is enabled
+for 11 p.m. New York time; deployment details are recorded below.
 
 ## Nightly batch command (Stage 2)
 
@@ -1158,7 +1159,9 @@ installs disabled user units; `--install --enable` is explicit activation and re
 user lingering. Private dotenv files are referenced, never sourced or copied into units.
 
 See the [Stage 3 deployment, supervised rollout, monitoring and rollback guide](docs/nightly-ingestion.md#stage-3--systemd-scheduling-and-operations).
-A fixture-only run through the local user service manager produced the expected
-report/partial status. Production activation still needs the chosen deployment paths,
-reviewed source scopes and SAM allocation. No production schedule or live historical
-pull was enabled during implementation.
+Fixture validation and an explicitly authorized supervised live run completed. The
+local timer is enabled with user lingering. The first live run inserted 1,006 records
+and updated 166 while preserving existing reviewer decisions. SAM/NYSCR remained
+unavailable and World Bank coverage was partial; the report exposes those issues.
+Local deployment configuration and version details are in ignored `data/nightly/`.
+New deployments still require the documented installation and verification steps.

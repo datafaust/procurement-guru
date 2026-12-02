@@ -6,11 +6,11 @@
 2. **Batch orchestration (implemented).** Run the source list sequentially under one
    lock, aggregate failures, assess records and generate a report even after partial
    ingestion. Allocate remaining SAM account allowance across the batch/reruns.
-3. **Scheduling and operations (implemented; production activation pending).**
+3. **Scheduling and operations (implemented and deployed on the local workstation).**
    Verified systemd user-service/timer templates for 23:00 America/New_York,
    missed-run handling, runtime limits, an installer and an operations runbook.
-   A supervised fixture-only user-service run succeeded with the expected partial
-   status. No production timer is enabled.
+   Fixture validation and an authorized supervised live run completed. The local
+   production timer is enabled; source coverage limitations remain visible below.
 
 ## Stage 1 source audit — 2026-12-01
 
@@ -519,6 +519,34 @@ On 2026-12-01, systemd **255** on the local workstation:
   handling, systemd path escaping, disabled/repeated installation, active/enabled
   unit guards, explicit activation, lingering requirements and DST calculation.
 
-No production units were installed/enabled, no lingering setting was changed, and no
-operational database was modified. Actual source rollout and the first two overnight
-checks remain operator deployment steps, not claimed as completed live validation.
+During implementation-only validation, production units and lingering were not changed
+and the operational database was untouched. The subsequent authorized production
+rollout is recorded below; the first two overnight checks remain follow-up work.
+
+
+### Authorized production rollout — 2026-12-02 UTC
+
+After explicit authorization, deployed a dedicated runtime checkout with its own
+virtual environment, sharing the existing operational SQLite database and reports.
+The nightly settings snapshot is stored privately in `data/nightly/settings.toml`;
+query windows/filters were retained and all nine registry sources selected. It is
+independent of browser settings. Machine-specific paths, the deployed commit and
+activation details are recorded locally in `data/nightly/deployment.json`.
+
+The operational database was backed up before the supervised run. The run fetched
+2,987 records: 1,006 inserted, 166 updated, 1,815 unchanged and zero rejected. Existing
+review decisions, notes and next actions matched the backup, and SQLite's quick
+integrity check passed. All nine source outcomes appear in the UTC-dated local
+report `data/reports/2026-12-02.md` and durable Operations history.
+
+NYC, Delaware, Montgomery, PASSPort, UNDP listing and Checkbook completed their
+configured scopes. SAM was unavailable because no current verified nightly request
+allocation was configured; NYSCR had no local inbox configured. World Bank stopped
+after 1,900 notices because a notice ID repeated across pages; its coverage is
+partial, not exhaustive. The batch therefore exited 3, visibly preserving those
+source issues. No SAM allowance was invented or automatically dated.
+
+Enabled user lingering and the persistent timer for **23:00 America/New_York**.
+The verified first scheduled trigger was December 1, 2026 at 23:00 EST (December 2
+at 04:00 UTC). This records deployment on this workstation, not automatic activation
+for new clones. It does not claim that subsequent overnight runs have been checked.

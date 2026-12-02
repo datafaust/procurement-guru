@@ -27,6 +27,8 @@ htmlcov/
 /config/settings.toml
 
 # Runtime data, downloaded notices, reports, and database sidecars
+# Dated local opportunity exports may include source contacts and reviewer data.
+/qtb-*-20??-??-??.txt
 data/
 *.sqlite*
 *.db

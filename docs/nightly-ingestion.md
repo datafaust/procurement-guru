@@ -6,9 +6,11 @@
 2. **Batch orchestration (implemented).** Run the source list sequentially under one
    lock, aggregate failures, assess records and generate a report even after partial
    ingestion. Allocate remaining SAM account allowance across the batch/reruns.
-3. **Scheduling and operations (future).** Install a systemd oneshot service/timer
-   for 23:00 America/New_York, missed-run handling, operational monitoring and a
-   supervised rollout. No systemd units, cron jobs or schedules are installed here.
+3. **Scheduling and operations (implemented; production activation pending).**
+   Verified systemd user-service/timer templates for 23:00 America/New_York,
+   missed-run handling, runtime limits, an installer and an operations runbook.
+   A supervised fixture-only user-service run succeeded with the expected partial
+   status. No production timer is enabled.
 
 ## Stage 1 source audit — 2026-12-01
 
@@ -260,7 +262,8 @@ Use single-source dry runs with their documented quota behavior or mocked/local-
 validation. No live or operational-database pull was performed during implementation.
 HTTP timeouts, pacing and safety ceilings remain connector protections; no batch
 wall-clock termination, automatic whole-batch retry or new process supervisor is
-introduced. Scheduling/runtime supervision belongs to Stage 3.
+introduced. The Stage 3 service adds a six-hour wall-clock timeout; direct CLI invocation retains
+connector-level limits only.
 
 ### SAM allocation across batches and interruptions
 
@@ -316,4 +319,206 @@ unavailable sources, partial-page failures, empty successful scans, preserved re
 repeated imports, aggregate exit codes, assessment/report failures, atomic report
 replacement, dated shared quotas, failed HTTP attempts, durable reservations before
 fetch, interruption/recovery, stale budgets, malformed ledger values and local-only
-upstream caveats. Stage 3 remains unimplemented.
+upstream caveats. Stage 3 deployment is described below.
+
+
+## Stage 3 — systemd scheduling and operations
+
+The repository includes:
+
+- `deploy/systemd/procurement-guru-nightly.service.in`: one foreground `nightly`
+  command, absolute runtime/config/database/report paths, private umask, journal
+  logging, lower CPU priority and no automatic restart.
+- `deploy/systemd/procurement-guru-nightly.timer.in`: 23:00:00 America/New_York
+  every day, one-second accuracy, no randomized delay and persistent catch-up.
+- `scripts/install-nightly-systemd.py`: standard-library-only renderer, read-only
+  runtime preflight, real systemd syntax verification and optional user installation.
+
+Use systemd rather than cron for this workstation. The timer supervises one oneshot
+service and does not spawn a second instance while that service is active. The
+existing database lock also protects manual CLI and browser operations. A calendar
+zone keeps 11 p.m. New York time through DST; `Persistent=true` triggers a catch-up
+when the timer becomes active after missed occurrences, rather than replaying every
+missed night. See the [systemd timer documentation](https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html).
+
+These are **user** units: they run as the installing user without root-owned service
+files or credentials. Unattended operation across logout requires user lingering;
+it starts/retains the user manager without an interactive session. See
+[loginctl lingering](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html#enable-linger%20%5BUSER%E2%80%A6%5D).
+The installer checks lingering before its explicit `--enable` action and never
+changes the account setting itself. `WakeSystem=false`: keep the workstation awake
+for an actual 11 p.m. start. A powered-off host cannot execute a job; missed work
+catches up when the user manager/timer is active again. A network outage remains a
+visible source failure; no unsupported user-manager network-online dependency is
+assumed to guarantee Internet access.
+
+### Prepare a stable deployment
+
+Use a stable checkout containing all three stages and a Python 3.11+ environment
+installed from that checkout. Do not remove/move its worktree, runtime or configuration
+while units reference it. The renderer sets `PYTHONPATH` to the chosen checkout's
+`src` directory, so another editable installation cannot silently run older code.
+It preserves the venv Python launcher path rather than resolving its interpreter
+symlink out of the virtual environment.
+
+At implementation time (2026-12-01), the feature worktree had no operational `.env`,
+`config/settings.toml` or venv of its own. The original checkout had local
+configuration/database and unrelated uncommitted work; those files were not changed. Before production activation, merge
+or deploy the reviewed code into the intended checkout and choose its actual paths.
+TOML profile/inbox/bulk-file paths resolve from the service's **project working
+directory**, not the configuration file's directory. Prefer explicit absolute paths
+when sharing configuration across checkouts; do not accidentally create a second
+operational database in a feature worktree.
+
+Keep dotenv files private (mode 600), outside git. The unit references the selected
+file through `PROCUREMENT_GURU_ENV_FILE`; it never copies secrets into unit files,
+uses systemd `EnvironmentFile=` on dotenv text, or sources it in a shell. Inherited
+manager API keys and application overrides are unset before the app loads that file,
+so the selected credentials/configuration govern the run. A keyless deployment still
+needs an explicit empty dotenv file. No key is inferred or copied by the installer.
+
+Review each configured query scope and ceiling before activation. Preparation checks
+imports, config and profile only; it creates no database, connectors or network
+requests and does not certify live source availability. NYSCR still imports local
+files only; local PASSPort inputs are still not an upstream refresh. The original
+configuration had no verified nightly SAM allocation/date at validation time. This implementation does
+not invent one, automatically advance `sam_budget_date`, or change quota behavior.
+Without a current verified allocation, SAM remains visibly unavailable while other
+selected sources can run. Validate account quota/reset rules and allocate other
+consumers before enabling unattended SAM acquisition.
+
+### Render and install disabled
+
+From the deployment checkout (replace paths with the chosen deployment):
+
+```bash
+python3 scripts/install-nightly-systemd.py \
+  --project-root "$PWD" \
+  --python "$PWD/.venv/bin/python" \
+  --config "$PWD/config/settings.toml" \
+  --env-file "$PWD/.env" \
+  --db "$PWD/data/procurement.sqlite3" \
+  --reports "$PWD/data/reports"
+```
+
+Default output is `data/systemd/`. Inspect both generated unit files. Run the same
+command with `--install` to copy them into `$XDG_CONFIG_HOME/systemd/user` (default
+`~/.config/systemd/user`) and reload the user manager. Installation leaves the timer
+**disabled** and starts no acquisition. Units are created privately and preparation
+refuses to stage directly over the installed directory. Updates are refused while
+the timer is enabled or either unit is active/activating/deactivating.
+
+```bash
+systemctl --user cat procurement-guru-nightly.service procurement-guru-nightly.timer
+systemd-analyze calendar --iterations=3 '*-*-* 23:00:00 America/New_York'
+```
+
+### Supervise the first run, then activate
+
+After reviewing scopes, runtime paths and SAM allocation, run the installed service
+once manually. **This command performs real configured ingestion and writes to the
+selected database.** It is not a dry run:
+
+```bash
+systemctl --user start procurement-guru-nightly.service
+systemctl --user show procurement-guru-nightly.service -p Result -p ExecMainStatus
+journalctl --user -u procurement-guru-nightly.service --since today --no-pager
+```
+
+Inspect the dated Markdown report and Operations/source history. Exit 3 is expected
+for incomplete coverage or local-only input, and stays a failed service state so it
+cannot be mistaken for a clean upstream refresh. Exit 1/2 and timeouts also remain
+failures. No `SuccessExitStatus=3` masking or automatic restart is configured.
+The next scheduled trigger can start a previously failed service normally.
+
+For reliable logout/boot behavior, enable lingering for the deployment user:
+
+```bash
+loginctl enable-linger "$USER"
+loginctl show-user "$USER" -p Linger
+systemctl --user enable --now procurement-guru-nightly.timer
+systemctl --user list-timers --all procurement-guru-nightly.timer
+```
+
+Lingering may require administrator authorization under the host's policy; do not
+bypass it. Alternatively, after lingering is enabled, rerun the installer with
+`--install --enable`. That is its only automatic activation option. Enabling a
+persistent timer may trigger an immediate catch-up, so do this only after the
+supervised run and scope review. The installer itself never enables lingering.
+
+### Morning checks and first two nights
+
+On each of the first two actual overnight runs, check:
+
+```bash
+systemctl --user show procurement-guru-nightly.timer -p LastTriggerUSec -p NextElapseUSecRealtime
+systemctl --user show procurement-guru-nightly.service -p Result -p ExecMainStatus -p ExecMainStartTimestamp -p ExecMainExitTimestamp
+journalctl --user -u procurement-guru-nightly.service --since yesterday --no-pager
+procurement-guru --config config/settings.toml --db data/procurement.sqlite3 stats
+```
+
+Confirm the run occurred, report timestamp/source refreshes are current, every
+selected source is represented, caps/quotas/errors remain visible, and no duplicate
+records/reviewer changes occurred. Check reports and durable Operations JSON as well
+as the systemd result: a powered-off host has no service invocation to fail. Journal
+stdout contains the batch JSON; stderr contains application diagnostics. Retention
+follows the host's journald policy. No email/Slack messages or external alerts are
+sent; journal/status/report inspection is the monitoring interface for this local MVP.
+
+The service has `TimeoutStartSec=6h`, `TimeoutStopSec=30s`, and process-group cleanup.
+A hung batch cannot block the next night indefinitely. At a forced timeout/shutdown,
+partial SQLite writes and conservative SAM reservations remain; a final report is
+not guaranteed. The next batch/browser operation marks unfinished work interrupted.
+The last successfully written report is retained and must be checked for freshness.
+See [systemd service timeouts](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html).
+Do not repeatedly restart a failing batch or erase quota history; fix the cause and
+review remaining allowance before a manual rerun. If the application lock was busy,
+this invocation fails visibly without launching a competing importer.
+
+### Disable, update and remove
+
+```bash
+systemctl --user disable --now procurement-guru-nightly.timer
+systemctl --user show procurement-guru-nightly.service -p ActiveState
+```
+
+Disabling the timer does not stop an already running import. Prefer waiting for that
+batch to finish before updating runtime paths/code. If stopping is necessary,
+`systemctl --user stop procurement-guru-nightly.service` interrupts it and retains
+conservative quota reservations. Re-render/reinstall disabled units, inspect them,
+and explicitly enable the timer again after verification. Do not use automatic
+service restarts for code deployment.
+
+To remove units after the service has stopped:
+
+```bash
+systemctl --user reset-failed procurement-guru-nightly.service
+systemctl --user clean --what=state procurement-guru-nightly.timer
+rm -- ~/.config/systemd/user/procurement-guru-nightly.service ~/.config/systemd/user/procurement-guru-nightly.timer
+systemctl --user daemon-reload
+```
+
+Use the actual XDG config directory if overridden. These commands do not remove
+SQLite data, reviewer notes, reports or budget history. Do not disable account
+lingering without checking other user services that depend on it.
+
+### Stage 3 validation record
+
+On 2026-12-01, systemd **255** on the local workstation:
+
+- Verified the generated user units with `systemd-analyze --user verify`.
+- Checked the next New York calendar occurrences and the 2027 spring/fall DST
+  transitions (11 p.m. EDT → 03:00 UTC; 11 p.m. EST → 04:00 UTC).
+- Started isolated temporary user services with explicit empty dotenv files,
+  local synthetic PASSPort/NYSCR fixtures and separate ignored validation databases.
+  The second run also exercised literal spaces, quotes, dollar and percent path names.
+  A report was produced; `ExecMainStatus=3` / `Result=exit-code` correctly exposed
+  local-only/partial coverage. No source network access was performed.
+- Removed the temporary validation units and reset their failed states afterward.
+- Added regression tests for read-only preparation, runtime/config failures, secret
+  handling, systemd path escaping, disabled/repeated installation, active/enabled
+  unit guards, explicit activation, lingering requirements and DST calculation.
+
+No production units were installed/enabled, no lingering setting was changed, and no
+operational database was modified. Actual source rollout and the first two overnight
+checks remain operator deployment steps, not claimed as completed live validation.

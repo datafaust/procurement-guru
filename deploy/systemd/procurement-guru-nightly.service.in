@@ -1,0 +1,23 @@
+[Unit]
+Description=Procurement Guru nightly opportunity ingestion
+
+[Service]
+Type=oneshot
+WorkingDirectory=@PROJECT@
+Environment=@PYTHONPATH@
+Environment=@ENV_FILE@
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+UnsetEnvironment=PROCUREMENT_GURU_CONFIG PROCUREMENT_GURU_DB PROCUREMENT_GURU_PROFILE SAM_API_KEY SOCRATA_APP_TOKEN DELAWARE_SOCRATA_APP_TOKEN MONTGOMERY_SOCRATA_APP_TOKEN PYTHON_DOTENV_DISABLED
+ExecStart=@COMMAND@
+TimeoutStartSec=6h
+TimeoutStopSec=30s
+KillMode=control-group
+Restart=no
+RemainAfterExit=no
+UMask=0077
+NoNewPrivileges=yes
+Nice=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=procurement-guru-nightly

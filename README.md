@@ -1111,8 +1111,8 @@ expose separate coverage states for exhaustion, partial traversal, quota exhaust
 failures and unavailable access.
 
 See [the implementation, source audit and recommended nightly settings](docs/nightly-ingestion.md).
-Stage 2 adds the synchronous nightly batch command below. Stage 3's 11 p.m.
-systemd schedule remains unimplemented; no recurring jobs are enabled.
+Stage 2 adds the synchronous nightly batch command below. Stage 3 adds verified
+systemd scheduling templates and an installer; no production timer is enabled.
 
 ## Nightly batch command (Stage 2)
 
@@ -1139,3 +1139,21 @@ Exit `0` means successful scoped upstream refresh, assessment and report; `3` me
 partial coverage/processing (including local-only refresh); `1` means overall failure.
 No live ingestion or scheduling is needed to run the fixture-based tests. See the
 [Stage 2 usage, quota accounting and limitations](docs/nightly-ingestion.md#stage-2--nightly-batch-orchestration).
+
+
+## Nightly systemd timer (Stage 3)
+
+The user-service/timer templates in `deploy/systemd/` run `nightly` at **11 p.m.
+America/New_York**, with missed-run catch-up, journal logs, a six-hour timeout and
+no automatic retries. Partial exit code 3 stays visible as a failed service state.
+
+`scripts/install-nightly-systemd.py` renders path-specific units, validates the
+runtime/configuration without ingestion, and checks syntax with systemd. `--install`
+installs disabled user units; `--install --enable` is explicit activation and requires
+user lingering. Private dotenv files are referenced, never sourced or copied into units.
+
+See the [Stage 3 deployment, supervised rollout, monitoring and rollback guide](docs/nightly-ingestion.md#stage-3--systemd-scheduling-and-operations).
+A fixture-only run through the local user service manager produced the expected
+report/partial status. Production activation still needs the chosen deployment paths,
+reviewed source scopes and SAM allocation. No production schedule or live historical
+pull was enabled during implementation.

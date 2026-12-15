@@ -1269,3 +1269,9 @@ redacted, and configuration/environment contents are never exported. Review note
 and source contacts are intentionally included: review the files before sharing
 with an external AI tool. Arbitrary unlabelled confidential prose cannot be
 identified automatically.
+
+### Docker deployment
+
+See [Docker deployment foundation](docs/docker-deployment.md) for locked Python 3.12
+installs, disposable Compose runs, protected configuration and CI/GHCR releases.
+Host deployment and production cutover remain separate work.

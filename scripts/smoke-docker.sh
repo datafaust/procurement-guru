@@ -14,7 +14,9 @@ cleanup() {
 trap cleanup EXIT
 # Synthetic public fixtures only; no production configuration or credentials.
 chmod 755 "$PROCUREMENT_GURU_CONFIG_DIR"
-touch "$PROCUREMENT_GURU_CONFIG_DIR/app.env"
+cat > "$PROCUREMENT_GURU_CONFIG_DIR/app.env" <<'ENV'
+PROCUREMENT_GURU_ALLOWED_HOSTS=serve.example.test
+ENV
 cp tests/fixtures/passport_sample.js "$PROCUREMENT_GURU_CONFIG_DIR/passport_sample.js"
 cat > "$PROCUREMENT_GURU_CONFIG_DIR/settings.toml" <<'TOML'
 [assessment]
@@ -118,3 +120,46 @@ with Database('/app/data/procurement.sqlite3') as db:
 from pathlib import Path
 assert list(Path('/app/data/reports').glob('????-??-??.md')), 'Nightly report missing'
 PY
+
+# Simulate TLS termination while reaching the real Gunicorn HTTP backend. The
+# hostname comes from the disposable protected app.env, not image configuration.
+docker compose exec -T web python - <<'PYTHON'
+import http.client
+import re
+import urllib.parse
+
+conn = http.client.HTTPConnection('127.0.0.1', 5000, timeout=5)
+def request(method, path, host, *, cookie='', origin='', form=None, forwarded=None):
+    headers = {'Host': host, 'Cookie': cookie}
+    if origin:
+        headers['Origin'] = origin
+    headers.update(forwarded or {})
+    if form is not None:
+        headers['Content-Type'] = 'application/x-www-form-urlencoded'
+    conn.request(method, path, body=urllib.parse.urlencode(form) if form is not None else None,
+                 headers=headers)
+    response = conn.getresponse()
+    return response.status, response.headers, response.read()
+
+host = 'serve.example.test'
+for allowed in ('localhost', '127.0.0.1', host):
+    assert request('GET', '/healthz', allowed)[0] == 200
+for rejected in ('evil.example', 'sub.' + host):
+    assert request('GET', '/healthz', rejected,
+                   forwarded={'X-Forwarded-Host': host})[0] == 400
+status, headers, body = request('GET', '/opportunities/1', host)
+assert status == 200
+cookie = headers['Set-Cookie'].split(';')[0]
+token = re.search(rb'name="csrf" value="([^"]+)"', body)[1].decode()
+form = dict(csrf=token, state='pursue', notes='Disposable proxy smoke test')
+for origin, csrf, expected in (
+    ('https://' + host, '', 400),
+    ('https://' + host, 'wrong', 400),
+    ('https://evil.example', token, 400),
+    ('https://' + host + ':444', token, 400),
+    ('https://' + host, token, 303),
+):
+    assert request('POST', '/opportunities/1', host, cookie=cookie, origin=origin,
+                   form={**form, 'csrf': csrf})[0] == expected
+conn.close()
+PYTHON

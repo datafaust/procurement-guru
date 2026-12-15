@@ -71,8 +71,8 @@ The local snapshot intentionally returns exit 3 (partial: upstream freshness is
 unverified); seven fixture records and the report are still persisted.
 Open `http://localhost:15080`. To forward from another workstation, use
 `ssh -N -L 15080:127.0.0.1:15080 YOUR_HOST`, then the same localhost URL. Host
-validation remains restricted to localhost, 127.0.0.1 and ::1; container service
-names and external hostnames are deliberately not trusted.
+validation defaults to localhost, 127.0.0.1 and ::1. Additional hostnames require
+the explicit configuration below.
 
 Remove **only this disposable project's** state when finished:
 
@@ -103,6 +103,28 @@ Provisioning production permissions and migrating state are a separate milestone
 Compose fails if the directory variable is missing; the app fails if required files
 are missing. Credentials are read as dotenv data by the application, not interpolated
 by Compose or executed by a shell.
+
+For Tailscale Serve, add this line to the protected external `app.env` before a
+planned web container restart (the setting is read at startup):
+
+```dotenv
+PROCUREMENT_GURU_ALLOWED_HOSTS=qtb-server.tail62897c.ts.net
+```
+
+Use comma-separated explicit DNS hostnames; whitespace and empty entries are
+ignored. Localhost defaults remain enabled. Schemes, ports, leading dots and
+wildcards are rejected at startup; subdomains require their own entries. No
+Compose changes are needed. This permits a hostname, not user authentication;
+retain the loopback port binding and existing Tailscale access controls.
+
+Serve must preserve the original Host. Forms retain session CSRF tokens and exact
+Origin host/port matching. An HTTPS Origin for that same authority is also accepted
+on the HTTP backend connection, allowing TLS termination without trusting
+`Forwarded`/`X-Forwarded-*` headers or adding ProxyFix. An HTTP Origin on an HTTPS
+backend request is rejected. Gunicorn's existing proxy trust settings are unchanged;
+do not set `forwarded-allow-ips=*`. The disposable smoke test simulates Serve's
+HTTP backend requests with an external Host and HTTPS Origin; it does not access
+a running Serve instance or change Tailscale configuration.
 
 Use absolute **container paths** in TOML: reports at `/app/data/reports`, an optional
 profile at `/run/config/profile.toml`, and manually supplied inputs under `/app/data`

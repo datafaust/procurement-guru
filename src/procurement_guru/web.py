@@ -4,6 +4,7 @@ import hmac
 from importlib.metadata import version
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import sqlite3
@@ -41,6 +42,22 @@ def notice_link(value):
     return None
 
 
+def allowed_hosts():
+    """Add exact DNS hostnames only; Flask treats leading dots as wildcards."""
+    hosts = ['localhost', '127.0.0.1', '[::1]']
+    for entry in os.environ.get('PROCUREMENT_GURU_ALLOWED_HOSTS', '').split(','):
+        host = entry.strip().lower()
+        if not host:
+            continue
+        if len(host) > 253 or not all(
+                re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label)
+                for label in host.split('.')):
+            raise ValueError('PROCUREMENT_GURU_ALLOWED_HOSTS must contain explicit hostnames without schemes, ports or wildcards')
+        if host not in hosts:
+            hosts.append(host)
+    return hosts
+
+
 def create_app(settings: Settings | None = None, profile_path=None, *, config_path=None):
     if settings is None:
         settings = load_settings()
@@ -64,7 +81,7 @@ def create_app(settings: Settings | None = None, profile_path=None, *, config_pa
     app = Flask(__name__)
     app.extensions['operations'] = operations
     app.config.update(SECRET_KEY=secrets.token_hex(32), DEBUG=False,
-                      TRUSTED_HOSTS=['localhost', '127.0.0.1', '[::1]'],
+                      TRUSTED_HOSTS=allowed_hosts(),
                       SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Strict',
                       MAX_CONTENT_LENGTH=65536, MAX_FORM_PARTS=20)
     app.jinja_env.filters['notice_link'] = notice_link
@@ -98,7 +115,13 @@ def create_app(settings: Settings | None = None, profile_path=None, *, config_pa
             if not token.isascii() or not hmac.compare_digest(token, session['csrf']):
                 abort(400, 'Invalid or expired form token. Reload the page and try again.')
             origin = request.headers.get('Origin')
-            if origin and origin != request.host_url.rstrip('/'):
+            # TLS may terminate at Serve while the backend remains HTTP. Require
+            # the exact validated authority and token without trusting forwarded
+            # headers. Never allow an HTTP Origin on an HTTPS backend request.
+            origins = {request.host_url.rstrip('/')}
+            if request.scheme == 'http':
+                origins.add(f'https://{request.host}')
+            if origin and origin not in origins:
                 abort(400, 'Cross-origin review updates are not allowed.')
 
     @app.teardown_request
@@ -131,7 +154,7 @@ def create_app(settings: Settings | None = None, profile_path=None, *, config_pa
     def http_error(error):
         if isinstance(error, SecurityError):
             # An untrusted Host prevents Flask from creating a URL adapter.
-            return 'Invalid host. Use localhost or 127.0.0.1.', 400
+            return 'Invalid host. Use localhost or a configured allowed hostname.', 400
         return render('error.html', message=error.description, code=error.code), error.code
 
     def storage_error(_error):

@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 import secrets
 import sqlite3
+import time
 from urllib.parse import urlencode, parse_qsl, urlsplit
 
 from flask import Flask, abort, flash, g, redirect, render_template, request, session, url_for
@@ -99,6 +100,7 @@ def create_app(settings: Settings | None = None, profile_path=None, *, config_pa
 
     @app.before_request
     def open_database():
+        g.request_started = time.monotonic()
         if request.method not in {'GET', 'HEAD', 'OPTIONS'} and maintenance_active():
             abort(503, 'Deployment maintenance in progress. Retry after maintenance ends.')
         if request.endpoint == 'health' or isinstance(request.routing_exception, SecurityError):
@@ -160,7 +162,22 @@ def create_app(settings: Settings | None = None, profile_path=None, *, config_pa
             return 'Invalid host. Use localhost or a configured allowed hostname.', 400
         return render('error.html', message=error.description, code=error.code), error.code
 
-    def storage_error(_error):
+    def storage_error(error):
+        # Fixed keys/names only: SQL, request arguments, exception text and
+        # response bodies can contain credentials or imported private material.
+        diagnostic = dict(event='request_storage_error',
+                          route=request.url_rule.rule if request.url_rule else 'unmatched',
+                          error_category='sqlite_error' if isinstance(error, sqlite3.Error) else 'filesystem_error',
+                          elapsed_seconds=round(time.monotonic()-g.get('request_started', time.monotonic()), 3))
+        code = getattr(error, 'sqlite_errorcode', None)
+        name = getattr(error, 'sqlite_errorname', None)
+        if type(code) is int:
+            diagnostic['sqlite_code'] = code
+        if name in {key for key in vars(sqlite3) if key.startswith('SQLITE_')}:
+            diagnostic['sqlite_name'] = name
+        if isinstance(error, OSError):
+            diagnostic['errno'] = error.errno
+        app.logger.error(json.dumps(diagnostic))
         return render('error.html', code=503,
                       message='Database or profile unavailable. Check file access, configuration and schema version in the CLI.'), 503
     app.register_error_handler(sqlite3.Error, storage_error)

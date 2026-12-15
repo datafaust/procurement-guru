@@ -505,3 +505,37 @@ def test_https_origin_through_http_proxy(workspace, monkeypatch):
     client.get('/opportunities/1', base_url=secure)
     assert client.post('/opportunities/1', base_url=secure, data=form, headers={
         'Origin': base, 'X-Forwarded-Proto': 'http'}).status_code == 400
+
+
+@pytest.mark.parametrize('kind', ['sqlite', 'os'])
+def test_storage_errors_log_only_sanitized_diagnostics(workspace, monkeypatch, caplog, kind):
+    path, app = workspace
+    def fail(*args, **kwargs):
+        if kind == 'sqlite':
+            error = sqlite3.OperationalError('private-password secret SQL')
+            error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+            error.sqlite_errorname = 'SQLITE_BUSY'
+            raise error
+        raise PermissionError(13, 'private-password', '/private/secret')
+    monkeypatch.setattr(Explorer, 'query', fail)
+    response = app.test_client().get('/opportunities?search=private-query')
+    assert response.status_code == 503
+    assert 'request_storage_error' in caplog.text
+    assert '/opportunities' in caplog.text
+    assert 'elapsed_seconds' in caplog.text
+    if kind == 'sqlite':
+        assert 'SQLITE_BUSY' in caplog.text and 'sqlite_code' in caplog.text
+    else:
+        assert '"errno": 13' in caplog.text
+    for secret in ('private-password', 'private-query', 'secret SQL', '/private/secret'):
+        assert secret not in caplog.text and secret.encode() not in response.data
+
+
+def test_malformed_imported_json_retains_safe_storage_error(workspace, caplog):
+    path, app = workspace
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE opportunities SET source_payload=? WHERE id=1", ('private-secret-malformed-json',))
+    response = app.test_client().get('/opportunities')
+    assert response.status_code == 503
+    assert 'SQLITE_ERROR' in caplog.text
+    assert 'private-secret' not in caplog.text and b'private-secret' not in response.data

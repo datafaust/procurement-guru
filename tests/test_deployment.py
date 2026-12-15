@@ -585,3 +585,178 @@ def test_recovery_preserves_preflight_diagnostics(host):
     assert result['error_category'] == 'invalid_json'
     assert d.Engine(host).load()['stage'] == result['stage']
     assert host.gate.exists()
+
+
+@pytest.mark.parametrize('problem,stage,category', [
+    ('none', None, None),
+    ('timeout', 'readiness.route', 'http_timeout'),
+    ('http', 'readiness.route', 'http_error'),
+    ('transport', 'readiness.route', 'transport_error'),
+    ('revision', 'readiness.healthz', 'health_mismatch'),
+    ('schema', 'readiness.schema', 'schema_mismatch'),
+    ('integrity', 'readiness.integrity', 'integrity_failed'),
+    ('foreign_keys', 'readiness.foreign_keys', 'foreign_keys_failed'),
+    ('sqlite', 'readiness.schema', 'sqlite_error'),
+    ('deadline', 'readiness.healthz', 'deadline_exceeded'),
+])
+def test_readiness_probe_categories_without_secret_output(monkeypatch, capsys, problem, stage, category):
+    import sys
+    import urllib.error
+    import urllib.request
+    class Response:
+        status = 200
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def read(self, *args):
+            return json.dumps({'status': 'ok', 'revision': 'wrong' if problem == 'revision' else REV}).encode()
+    requests = []
+    def urlopen(url, timeout):
+        requests.append((url, timeout))
+        if url.endswith(':5000/'):
+            if problem == 'timeout': raise TimeoutError('private-secret')
+            if problem == 'http': raise urllib.error.HTTPError(url, 503, 'private-secret', {}, None)
+            if problem == 'transport': raise urllib.error.URLError('private-secret')
+        return Response()
+    class DB:
+        def set_progress_handler(self, *args): pass
+        def execute(self, sql):
+            if problem == 'sqlite' and sql == 'PRAGMA user_version':
+                e = sqlite3.OperationalError('private SQL secret')
+                e.sqlite_errorcode, e.sqlite_errorname = sqlite3.SQLITE_BUSY, 'SQLITE_BUSY'
+                raise e
+            self.sql = sql
+            return self
+        def fetchone(self):
+            if self.sql == 'PRAGMA user_version': return (999 if problem == 'schema' else 3,)
+            return (1,)
+        def fetchall(self):
+            if self.sql == 'PRAGMA integrity_check': return [('private-secret' if problem == 'integrity' else 'ok',)]
+            return [(1,)] if problem == 'foreign_keys' else []
+        def close(self): pass
+    monkeypatch.setattr(urllib.request, 'urlopen', urlopen)
+    monkeypatch.setattr(sqlite3, 'connect', lambda *args, **kwargs: DB())
+    monkeypatch.setattr(sys, 'argv', ['probe', REV, 'True', '0' if problem == 'deadline' else '90', '15'])
+    if problem == 'none':
+        exec(d.READINESS_PROBE, {})
+    else:
+        with pytest.raises(SystemExit) as stopped:
+            exec(d.READINESS_PROBE, {})
+        assert stopped.value.code == 1
+    output = capsys.readouterr()
+    assert 'private' not in output.out and not output.err
+    checks = d.probe_diagnostics(output.out)
+    assert checks
+    if stage:
+        assert checks[-1]['stage'] == stage
+        assert checks[-1]['error_category'] == category
+    else:
+        assert all(c['error_category'] == 'ok' for c in checks)
+        assert [c.get('route') for c in checks if c['stage'] == 'readiness.route'] == ['/', '/opportunities', '/shortlist', '/operations', '/opportunities/<id>']
+    if problem == 'http': assert checks[-1]['http_status'] == 503
+    if problem == 'sqlite': assert checks[-1]['sqlite_name'] == 'SQLITE_BUSY'
+    assert all(0 < timeout <= 15 for _, timeout in requests)
+
+
+@pytest.mark.parametrize('payload', [
+    'private-secret', '{}', '[]',
+    '[{"stage":"private-secret","error_category":"ok","elapsed_seconds":0}]',
+    '[{"stage":"readiness.route","route":"/?secret=private","error_category":"ok","elapsed_seconds":0}]',
+    '[{"stage":"readiness.route","error_category":"ok","elapsed_seconds":NaN}]',
+])
+def test_probe_protocol_rejects_untrusted_output(payload):
+    assert d.probe_diagnostics(payload) == []
+
+
+def test_readiness_host_reports_route_and_preserves_deadline(tmp_path, monkeypatch):
+    backend = d.Docker(tmp_path)
+    monkeypatch.setattr(backend, 'validate_mounts', lambda *args, **kwargs: None)
+    monkeypatch.setattr(backend, 'inspect', lambda *args: {
+        'Id': 'same', 'Image': 'same', 'Config': {'Image': NEW},
+        'State': {'Running': True, 'Health': {'Status': 'healthy'}}})
+    checks = [{'stage': 'readiness.route', 'route': '/', 'error_category': 'http_error',
+               'elapsed_seconds': 2.5, 'http_status': 503}]
+    def docker(*args, **kwargs):
+        assert args[0] == 'exec' and args[-1] == '15'
+        assert kwargs['timeout'] <= 180 and kwargs['check'] is False
+        return subprocess.CompletedProcess(args, 1, json.dumps(checks), 'private-secret')
+    monkeypatch.setattr(backend, 'docker', docker)
+    with pytest.raises(d.Failure) as failed:
+        backend.readiness('trial', NEW, REV)
+    assert failed.value.reason == 'readiness_failed'
+    assert failed.value.diagnostics()['route'] == '/'
+    assert failed.value.diagnostics()['http_status'] == 503
+    assert backend._readiness_deadline is None
+    assert 'private-secret' not in json.dumps(failed.value.diagnostics())
+
+
+def test_command_stage_is_safe_and_overall_deadline_bounds_commands(tmp_path, monkeypatch):
+    import time
+    backend = d.Docker(tmp_path)
+    monkeypatch.setattr(subprocess, 'run', lambda *args, **kwargs:
+                        subprocess.CompletedProcess(args, 7, 'password=private', 'secret'))
+    with pytest.raises(d.Failure) as failed:
+        backend.compose('run', '--name', 'private-name', 'web')
+    diagnostic = failed.value.diagnostics()
+    assert diagnostic['stage'] == 'docker.compose.run' and diagnostic['exit_code'] == 7
+    assert 'private' not in json.dumps(diagnostic)
+    backend._readiness_deadline = time.monotonic() - 1
+    with pytest.raises(d.Failure) as failed:
+        backend.docker('exec', 'trial', 'anything')
+    assert failed.value.error_category == 'deadline_exceeded'
+
+
+def test_deployment_and_recovery_failures_remain_separate(host):
+    attempts = [0]
+    def fail(*args):
+        attempts[0] += 1
+        if attempts[0] == 1:
+            raise d.Failure('readiness_failed', stage='readiness.route', error_category='http_timeout', details={'route': '/', 'elapsed_seconds': 15})
+        raise d.Failure('command_failed', stage='docker.compose.run', error_category='command_failure', details={'exit_code': 1})
+    host.readiness = fail
+    result, code = deploy(host)
+    assert code == 4
+    assert result['deployment_reason'] == 'readiness_failed'
+    assert result['recovery_reason'] == 'command_failed'
+    assert result['deployment_diagnostics']['error_category'] == 'http_timeout'
+    assert result['recovery_diagnostics']['stage'] == 'docker.compose.run'
+    journal = d.Engine(host).load()
+    assert journal['reason'] == 'readiness_failed'
+    assert journal['recovery_reason'] == 'command_failed'
+    result, code = d.Engine(host).recover()
+    assert result['deployment_diagnostics'] == journal['deployment_diagnostics']
+
+
+def test_optional_resource_proposal_only_changes_web_limits(compose_preflight):
+    backend = compose_preflight
+    backend.files.append(SCRIPT.parents[1] / 'deploy/production/compose.web-resources.example.yaml')
+    rendered = json.loads(backend.compose('--profile', 'jobs', 'config', '--format', 'json').stdout)
+    web, nightly = (rendered['services'][name] for name in ('web', 'nightly'))
+    assert web['cpus'] == 2 and int(web['mem_limit']) == 1024**3
+    assert web['tmpfs'] == ['/tmp:size=256m,mode=1777']
+    assert nightly['cpus'] == 1 and int(nightly['mem_limit']) == 512*1024**2
+    assert nightly['tmpfs'] == ['/tmp:size=64m,mode=1777']
+
+
+def test_startup_failure_is_distinct_from_route_failure(tmp_path, monkeypatch):
+    backend = d.Docker(tmp_path)
+    monkeypatch.setattr(backend, 'validate_mounts', lambda *args, **kwargs: None)
+    monkeypatch.setattr(backend, 'inspect', lambda *args: {
+        'Id': 'same', 'Image': 'same', 'Config': {'Image': NEW}, 'State': {'Running': False}})
+    with pytest.raises(d.Failure) as failed:
+        backend.readiness('trial', NEW, REV)
+    assert failed.value.reason == 'web_startup_failed'
+    assert failed.value.diagnostics() == {'stage': 'readiness.startup', 'error_category': 'container_exited'}
+
+
+def test_successful_probe_prefix_cannot_skip_routes(tmp_path, monkeypatch):
+    backend = d.Docker(tmp_path)
+    monkeypatch.setattr(backend, 'validate_mounts', lambda *args, **kwargs: None)
+    monkeypatch.setattr(backend, 'inspect', lambda *args: {
+        'Id': 'same', 'Image': 'same', 'Config': {'Image': NEW},
+        'State': {'Running': True, 'Health': {'Status': 'healthy'}}})
+    checks = [{'stage': 'readiness.healthz', 'route': '/healthz', 'error_category': 'ok', 'elapsed_seconds': 0}]
+    monkeypatch.setattr(backend, 'docker', lambda *args, **kwargs:
+                        subprocess.CompletedProcess(args, 0, json.dumps(checks), 'private'))
+    with pytest.raises(d.Failure) as failed:
+        backend.readiness('trial', NEW, REV)
+    assert failed.value.error_category == 'invalid_probe_output'

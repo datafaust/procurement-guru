@@ -1,0 +1,10 @@
+# Optional web-only capacity proposal; NOT loaded by the deployment utility.
+# Owner review required before merging these keys into the installed
+# compose.override.yaml. Preserve its existing nightly command override.
+# Current defaults remain 1 CPU / 512 MiB / 64 MiB tmpfs.
+services:
+  web:
+    cpus: 2.0
+    mem_limit: 1g
+    tmpfs: !override
+      - /tmp:size=256m,mode=1777

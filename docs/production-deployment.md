@@ -138,7 +138,8 @@ sudo /usr/local/libexec/procurement-guru-deploy recover
 
 `--wait 1..600` controls the background-job drain interval; default 60 seconds.
 Each Docker/systemd command has a timeout; image pull is bounded at ten minutes.
-Readiness has a 90-second health window plus bounded route checks. This is a
+Each readiness invocation has a 180-second overall deadline, including a
+90-second startup-health window, SQL validation and 15-second per-HTTP-request limits. This is a
 synchronous owner invocation, not a permanent service. A future trusted trigger
 can use the same interface without GitHub or production credentials in this milestone.
 
@@ -158,7 +159,16 @@ not enable that profile globally for runtime commands. Preflight failures additi
 report `stage` (for example, `preflight.compose.services.nightly`) and an allowlisted
 `error_category` such as `missing_field`, `invalid_json`, `command_failure` or
 `validation_failed`. Raw exception messages, missing-key values, paths and subprocess
-output are omitted. Existing validation reasons and exit codes are preserved;
+output are omitted. Operational subprocess failures also identify a fixed command
+stage (for example `docker.compose.run`), exit code and elapsed time without argv
+or stdout/stderr. Readiness uses a validated JSON protocol with fixed route labels,
+HTTP status, elapsed seconds and distinct timeout, HTTP, startup, schema/integrity
+and SQLite failure categories. `/opportunities/<id>` is a literal sanitized label.
+The journal and result keep `deployment_reason`/`deployment_diagnostics` separate
+from `recovery_reason`/`recovery_diagnostics`; successful checks are retained under
+`readiness`. In journals, the existing `reason` field remains the original
+deployment reason. Application storage errors log fixed route patterns, SQLite
+names/codes or filesystem errno, never exception text, SQL or request parameters. Existing validation reasons and exit codes are preserved;
 unexpected preflight errors use `preflight_failed` with exit 4. Recovery retains these
 diagnostics in its result and private transaction journal if preflight fails there.
 
@@ -215,16 +225,52 @@ docker build --build-arg REVISION=1111111111111111111111111111111111111111 -t pr
 python3 scripts/smoke-deployment.py
 ```
 
-The harness uses random `pg-deploy-smoke-*` projects, synthetic SQLite state,
+The harness uses random `pg-deploy-smoke-*` projects, 10,000 synthetic opportunities
+by default (about 36.7 MB payloads / 13.6 MB descriptions),
 unpublished web containers, real backups/rehearsal/readiness and legacy rollback.
 It maps authorized test identities to local images and simulates scheduler state;
 production permission checks and GHCR admission are covered separately by unit
-tests. It removes only its own temporary containers/volume. Real systemd integration,
+tests. Web/trial resource limits match current production: 1 CPU, 512 MiB RAM,
+64 MiB tmpfs, 128 PIDs and a read-only root filesystem. Use `--resources proposed`
+to evaluate 2 CPUs, 1 GiB RAM and 256 MiB tmpfs separately. The synthetic Compose
+still omits published ports and real systemd/root-installation checks. It removes only its own temporary containers/volume. Real systemd integration,
 root installation, registry pulls and Tailscale behavior still require owner-run
 acceptance on the intended host; no production execution is claimed here.
 
-Local verification on 2026-12-15: **666 offline tests passed**. The disposable Docker
+Original f24244b implementation verification on 2026-12-15: **666 offline tests passed**. The disposable Docker
 harness passed legacy bootstrap/deployment, readiness-failure rollback preserving a
 committed candidate write, schema-changing candidate rejection, and failed-startup
 rollback. Its containers and volumes were removed. No production access, privileged
 host installation, live ingestion, GitHub changes or production deployment occurred.
+
+
+## Explorer performance verification
+
+See [representative-readiness.md](representative-readiness.md) for measurements,
+limitations and the resource decision. No schema migration or persisted cache is
+introduced. An Explorer retains compact derived facts only for its request, using
+its fixed profile/time. Stored-field predicates run before derivation; count/page
+reuse one ordered compact ID result. Dashboard metrics and upcoming rows reuse
+derived facts. Raw descriptions/payloads are not materialized for sorting/counts.
+A fresh request recomputes freshness; observed connection writes or external commits
+invalidate reuse. Complete exports still return all selected fields and preserve
+their existing read snapshot.
+
+Reproduce offline semantic and deployment diagnostics regressions:
+
+```bash
+uv run --locked --extra web --extra dev pytest -q tests/test_explorer_scale.py tests/test_web.py tests/test_export.py tests/test_discovery_relevance.py tests/test_deployment.py
+```
+
+Reproduce the synthetic standalone benchmark in a fresh local database:
+
+```bash
+uv run --locked --extra web python scripts/representative-workload.py seed data/scale.sqlite3
+uv run --locked --extra web python scripts/representative-workload.py benchmark data/scale.sqlite3
+```
+
+The frozen pre-change Explorer under `tests/fixtures/explorer_baseline.py` is a
+semantic/performance oracle, never imported by production application code. The
+Docker harness reports timings using both implementations inside the same limited
+candidate container, then exercises deployment, real HTTP failure rollback,
+schema rejection, failed startup and explicit interrupted-replacement recovery.

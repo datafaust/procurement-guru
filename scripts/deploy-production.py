@@ -27,14 +27,138 @@ DATABASE = '/app/data/procurement.sqlite3'
 TERMINAL = {'succeeded', 'rolled_back', 'aborted'}
 
 
+# Executed inside either approved image; stdlib only, including the legacy image.
+# Output is a fixed JSON protocol. No exception text or HTTP body is emitted.
+READINESS_PROBE = r'''
+import json, socket, sqlite3, sys, time, urllib.error, urllib.request
+revision, integrity, budget, http_timeout = sys.argv[1:]
+end = time.monotonic() + float(budget)
+checks = []
+def remaining():
+    value = end - time.monotonic()
+    if value <= 0: raise TimeoutError()
+    return value
+
+def check(stage, function, route=None):
+    started = time.monotonic()
+    item = {'stage': stage}
+    if route: item['route'] = route
+    try:
+        remaining()
+        result = function()
+        if result is not None: item['http_status'] = result
+        item['error_category'] = 'ok'
+    except Exception as exc:
+        category = 'check_failed'
+        if isinstance(exc, urllib.error.HTTPError):
+            category = 'http_error'
+            item['http_status'] = exc.code
+        elif isinstance(exc, (TimeoutError, socket.timeout)):
+            category = 'deadline_exceeded' if time.monotonic() >= end else 'http_timeout'
+        elif isinstance(exc, urllib.error.URLError):
+            category = 'http_timeout' if isinstance(exc.reason, (TimeoutError, socket.timeout)) else 'transport_error'
+        elif isinstance(exc, sqlite3.Error):
+            category = 'deadline_exceeded' if time.monotonic() >= end else 'sqlite_error'
+            code = getattr(exc, 'sqlite_errorcode', None)
+            if type(code) is int: item['sqlite_code'] = code
+            name = getattr(exc, 'sqlite_errorname', None)
+            if name in {k for k in vars(sqlite3) if k.startswith('SQLITE_')}: item['sqlite_name'] = name
+        elif isinstance(exc, AssertionError):
+            category = {'readiness.healthz': 'health_mismatch', 'readiness.schema': 'schema_mismatch',
+                        'readiness.integrity': 'integrity_failed', 'readiness.foreign_keys': 'foreign_keys_failed'}.get(stage, 'check_failed')
+        elif isinstance(exc, (ValueError, KeyError, TypeError)):
+            category = 'invalid_response'
+        item['error_category'] = category
+    item['elapsed_seconds'] = round(time.monotonic() - started, 3)
+    checks.append(item)
+    if item['error_category'] != 'ok':
+        print(json.dumps(checks), flush=True)
+        raise SystemExit(1)
+
+def health():
+    with urllib.request.urlopen('http://127.0.0.1:5000/healthz', timeout=min(float(http_timeout), remaining())) as r:
+        h = json.loads(r.read(65536))
+        assert h['status'] == 'ok' and h['revision'] == revision
+        return r.status
+check('readiness.healthz', health, '/healthz')
+db = None
+row = None
+def connect():
+    global db
+    db = sqlite3.connect('file:/app/data/procurement.sqlite3?mode=ro', uri=True, timeout=min(5, remaining()))
+    db.set_progress_handler(lambda: int(time.monotonic() >= end), 10000)
+check('readiness.database', connect)
+def schema(): assert db.execute('PRAGMA user_version').fetchone()[0] == 3
+check('readiness.schema', schema)
+if integrity == 'True':
+    def validate(): assert db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
+    check('readiness.integrity', validate)
+    def foreign_keys(): assert not db.execute('PRAGMA foreign_key_check').fetchall()
+    check('readiness.foreign_keys', foreign_keys)
+def sample():
+    global row
+    row = db.execute('SELECT id FROM opportunities ORDER BY id LIMIT 1').fetchone()
+check('readiness.sample', sample)
+checks[-1]['has_opportunity'] = bool(row)
+db.close()
+routes = [(p, p) for p in ('/', '/opportunities', '/shortlist', '/operations')]
+if row: routes.append(('/opportunities/' + str(row[0]), '/opportunities/<id>'))
+for path, label in routes:
+    def request():
+        with urllib.request.urlopen('http://127.0.0.1:5000' + path, timeout=min(float(http_timeout), remaining())) as r:
+            assert r.status == 200
+            return r.status
+    check('readiness.route', request, label)
+print(json.dumps(checks), flush=True)
+'''
+
+
+def probe_diagnostics(output):
+    """Validate the helper protocol; unrecognized output is never forwarded."""
+    stages = {'readiness.healthz', 'readiness.database', 'readiness.schema', 'readiness.integrity',
+              'readiness.foreign_keys', 'readiness.sample', 'readiness.route'}
+    routes = {'/healthz', '/', '/opportunities', '/shortlist', '/operations', '/opportunities/<id>'}
+    categories = {'ok', 'http_error', 'http_timeout', 'deadline_exceeded', 'transport_error',
+                  'sqlite_error', 'health_mismatch', 'schema_mismatch', 'integrity_failed',
+                  'foreign_keys_failed', 'check_failed', 'invalid_response'}
+    try:
+        if len(output) > 16384: return []
+        values = json.loads(output)
+        if not isinstance(values, list) or not 1 <= len(values) <= 12: return []
+        clean = []
+        for value in values:
+            if value['stage'] not in stages or value['error_category'] not in categories: return []
+            elapsed = value['elapsed_seconds']
+            if type(elapsed) not in (int, float) or not 0 <= elapsed <= 180: return []
+            item = {k: value[k] for k in ('stage', 'error_category', 'elapsed_seconds')}
+            if 'route' in value:
+                if value['route'] not in routes: return []
+                item['route'] = value['route']
+            if 'http_status' in value:
+                if type(value['http_status']) is not int or not 100 <= value['http_status'] <= 599: return []
+                item['http_status'] = value['http_status']
+            if 'has_opportunity' in value:
+                if type(value['has_opportunity']) is not bool: return []
+                item['has_opportunity'] = value['has_opportunity']
+            if type(value.get('sqlite_code')) is int and 0 <= value['sqlite_code'] <= 65535:
+                item['sqlite_code'] = value['sqlite_code']
+            if value.get('sqlite_name') in {k for k in vars(sqlite3) if k.startswith('SQLITE_')}:
+                item['sqlite_name'] = value['sqlite_name']
+            clean.append(item)
+        return clean
+    except (ValueError, KeyError, TypeError):
+        return []
+
 class Failure(Exception):
-    def __init__(self, reason, code=1, *, stage=None, error_category=None):
+    def __init__(self, reason, code=1, *, stage=None, error_category=None, details=None):
         super().__init__(reason)
         self.reason, self.code = reason, code
         self.stage, self.error_category = stage, error_category
+        self.details = details or {}
 
     def diagnostics(self):
-        return {'stage': self.stage, 'error_category': self.error_category} if self.stage else {}
+        return {**({'stage': self.stage, 'error_category': self.error_category} if self.stage else {}),
+                **self.details}
 
 
 class Parser(argparse.ArgumentParser):
@@ -138,18 +262,41 @@ class Docker:
                       self.state / 'compose.deployment.yaml']
 
     def run(self, args, *, timeout=90, check=True):
+        # Labels describe the operation, never argv values or configuration.
+        if str(args[0]) == '/usr/bin/docker':
+            verb = str(args[1]) if len(args) > 1 else 'unknown'
+            stage = 'docker.' + (verb if verb in {'compose', 'exec', 'run', 'pull', 'container', 'image', 'volume', 'rm', 'ps'} else 'command')
+            if verb in {'container', 'image', 'volume'} and len(args) > 2 and args[2] == 'inspect':
+                stage += '.inspect'
+            if verb == 'compose':
+                stage += '.' + next((str(a) for a in args[2:] if str(a) in {'config', 'ps', 'stop', 'run', 'up'}), 'command')
+        else:
+            stage = 'systemctl.' + (str(args[1]) if len(args) > 1 and args[1] in {'show', 'stop', 'start'} else 'command')
+        started = time.monotonic()
         try:
             result = subprocess.run(args, cwd=self.root, env={
                 'PATH': '/usr/bin:/bin', 'HOME': '/root', 'LANG': 'C.UTF-8'},
                 capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
-            raise Failure('command_timeout') from None
+            raise Failure('command_timeout', stage=stage, error_category='timeout',
+                          details={'elapsed_seconds': round(time.monotonic()-started, 3)}) from None
+        except OSError as exc:
+            raise Failure('command_start_failed', stage=stage, error_category='process_error',
+                          details={'errno': exc.errno}) from None
         if check and result.returncode:
             # Never return stderr/stdout, argv, config contents or exception text.
-            raise Failure('command_failed')
+            raise Failure('command_failed', stage=stage, error_category='command_failure',
+                          details={'exit_code': result.returncode,
+                                   'elapsed_seconds': round(time.monotonic()-started, 3)})
         return result
 
     def docker(self, *args, **kwargs):
+        deadline = getattr(self, '_readiness_deadline', None)
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise Failure('readiness_failed', stage='readiness.overall', error_category='deadline_exceeded')
+            kwargs['timeout'] = min(kwargs.get('timeout', 90), remaining)
         return self.run(['/usr/bin/docker', *map(str, args)], **kwargs)
 
     def compose(self, *args, **kwargs):
@@ -440,6 +587,15 @@ with sqlite3.connect('/tmp/rehearsal.sqlite3') as d:
         self.validate_mounts(self.trial)
 
     def readiness(self, container, image, revision, *, integrity=True):
+        # Includes mount/image checks, startup health polling, SQL and all routes.
+        previous = getattr(self, '_readiness_deadline', None)
+        self._readiness_deadline = time.monotonic() + 180
+        try:
+            return self._readiness(container, image, revision, integrity=integrity)
+        finally:
+            self._readiness_deadline = previous
+
+    def _readiness(self, container, image, revision, *, integrity=True):
         self.validate_mounts(container, gate_required=True)
         item = self.inspect(container)
         if item['Image'] != self.inspect(image, 'image')['Id'] or item['Config']['Image'] != image:
@@ -448,28 +604,39 @@ with sqlite3.connect('/tmp/rehearsal.sqlite3') as d:
         while time.monotonic() < deadline:
             state = self.inspect(container)['State']
             if not state['Running']:
-                raise Failure('web_startup_failed')
+                raise Failure('web_startup_failed', stage='readiness.startup', error_category='container_exited')
             if state.get('Health', {}).get('Status') == 'healthy':
                 break
             time.sleep(.5)
         else:
-            raise Failure('container_health_timeout')
-        code = '''import json, sqlite3, urllib.request
-with urllib.request.urlopen('http://127.0.0.1:5000/healthz',timeout=5) as r:
-    h=json.load(r); assert h['status']=='ok' and h['revision']==REVISION
-with sqlite3.connect('file:/app/data/procurement.sqlite3?mode=ro',uri=True) as d:
-    assert d.execute('PRAGMA user_version').fetchone()[0]==3
-    if INTEGRITY:
-        assert d.execute('PRAGMA integrity_check').fetchall()==[('ok',)]
-        assert not d.execute('PRAGMA foreign_key_check').fetchall()
-    row=d.execute('SELECT id FROM opportunities ORDER BY id LIMIT 1').fetchone()
-routes=['/','/opportunities','/shortlist','/operations']
-if row: routes.append('/opportunities/'+str(row[0]))
-for route in routes:
-    with urllib.request.urlopen('http://127.0.0.1:5000'+route,timeout=5) as r:
-        assert r.status==200
-'''.replace('REVISION', repr(revision)).replace('INTEGRITY', repr(integrity))
-        self.docker('exec', container, 'python', '-c', code, timeout=90)
+            raise Failure('container_health_timeout', stage='readiness.startup', error_category='health_timeout')
+        remaining = max(0.001, self._readiness_deadline - time.monotonic() - 0.25)
+        result = self.docker('exec', container, 'python', '-c', READINESS_PROBE,
+                             revision, str(integrity), str(remaining), '15', check=False,
+                             timeout=remaining + 0.25)
+        checks = probe_diagnostics(result.stdout)
+        if not checks:
+            raise Failure('readiness_failed', stage='readiness.probe', error_category='invalid_probe_output',
+                          details={'exit_code': result.returncode})
+        failure = next((c for c in checks if c['error_category'] != 'ok'), None)
+        if result.returncode or failure:
+            failure = failure or {'stage': 'readiness.probe', 'error_category': 'probe_exit'}
+            raise Failure('readiness_failed', stage=failure['stage'], error_category=failure['error_category'],
+                          details={**{k: v for k, v in failure.items() if k not in {'stage', 'error_category'}},
+                                   'exit_code': result.returncode, 'checks': checks})
+        # A truncated but valid prefix must not silently skip required checks.
+        expected = ['readiness.healthz', 'readiness.database', 'readiness.schema']
+        if integrity: expected += ['readiness.integrity', 'readiness.foreign_keys']
+        expected += ['readiness.sample']
+        routes = ['/', '/opportunities', '/shortlist', '/operations']
+        sample = next((c for c in checks if c['stage'] == 'readiness.sample'), {})
+        if sample.get('has_opportunity'): routes += ['/opportunities/<id>']
+        if ([c['stage'] for c in checks[:len(expected)]] != expected
+                or 'has_opportunity' not in sample
+                or [c['stage'] for c in checks[len(expected):]] != ['readiness.route'] * len(routes)
+                or [c.get('route') for c in checks[len(expected):]] != routes):
+            raise Failure('readiness_failed', stage='readiness.probe', error_category='invalid_probe_output')
+        return checks
 
     def activate(self):
         self.compose('up', '-d', '--no-build', '--pull', 'never', '--no-deps',
@@ -513,6 +680,10 @@ class Engine:
                 'transaction': journal.get('id') if journal else None,
                 'maintenance': self.b.gate.exists(),
                 'reason': journal.get('recovery_reason', journal.get('reason')) if journal else None,
+                'deployment_reason': journal.get('reason') if journal else None,
+                'recovery_reason': journal.get('recovery_reason') if journal else None,
+                'deployment_diagnostics': journal.get('deployment_diagnostics') if journal else None,
+                'recovery_diagnostics': journal.get('recovery_diagnostics') if journal else None,
                 'image': journal.get('image') if journal else None,
                 'revision': journal.get('revision') if journal else None,
                 'updated_at': journal.get('updated_at') if journal else None}
@@ -523,7 +694,10 @@ class Engine:
         self.b.restore_scheduler(journal['scheduler'])
         self.b.maintenance(False)
         self.save(journal, phase)
-        return {'phase': phase, 'transaction': journal['id'], 'reason': journal.get('reason')}
+        return {'phase': phase, 'transaction': journal['id'], 'reason': journal.get('reason'),
+                'deployment_reason': journal.get('reason'), 'recovery_reason': journal.get('recovery_reason'),
+                'deployment_diagnostics': journal.get('deployment_diagnostics'),
+                'readiness': journal.get('readiness', {})}
 
     def deploy(self, image, revision, wait=60):
         identity(image, revision)
@@ -564,15 +738,16 @@ class Engine:
             self.b.select(image)
             self.b.release_operations()
             self.b.trial_start()
-            self.b.readiness(self.b.trial, image, revision)
+            journal.setdefault('readiness', {})['candidate_trial'] = self.b.readiness(self.b.trial, image, revision)
             self.b.remove(self.b.trial)
             self.save(journal, 'activating')
             self.b.activate()
-            self.b.readiness(self.b.web(), image, revision)
+            journal['readiness']['candidate_web'] = self.b.readiness(self.b.web(), image, revision)
             self.save(journal, 'validated')
             return self.finish(journal, 'succeeded'), 0
         except (Failure, OSError, ValueError, KeyboardInterrupt) as exc:
             journal['reason'] = exc.reason if isinstance(exc, Failure) else 'deployment_interrupted'
+            journal['deployment_diagnostics'] = exc.diagnostics() if isinstance(exc, Failure) else {}
             self.save(journal, 'recovery_required')
             result, code = self.recover(journal, wait)
             if isinstance(exc, Failure) and exc.code == 75 and result['phase'] == 'aborted':
@@ -611,10 +786,10 @@ class Engine:
             # Startup and integrity against CURRENT data establish that returning
             # to the previous image is possible, without restoring any backup.
             self.b.trial_start()
-            self.b.readiness(self.b.trial, journal['old_image'], journal['old_revision'])
+            journal.setdefault('readiness', {})['recovery_trial'] = self.b.readiness(self.b.trial, journal['old_image'], journal['old_revision'])
             self.b.remove(self.b.trial)
             self.b.activate()
-            self.b.readiness(self.b.web(), journal['old_image'], journal['old_revision'])
+            journal['readiness']['recovery_web'] = self.b.readiness(self.b.web(), journal['old_image'], journal['old_revision'])
             phase = 'rolled_back' if journal['touched'] else 'aborted'
             result = self.finish(journal, phase)
             return result, 3
@@ -634,11 +809,16 @@ class Engine:
             except (Failure, OSError):
                 pass
             journal['recovery_reason'] = exc.reason if isinstance(exc, Failure) else 'recovery_interrupted'
+            journal['recovery_diagnostics'] = exc.diagnostics() if isinstance(exc, Failure) else {}
             if isinstance(exc, Failure):
                 journal.update(exc.diagnostics())
             self.save(journal, 'recovery_required')
             return {'phase': 'recovery_required', 'transaction': journal['id'],
                     'reason': journal['recovery_reason'],
+                    'deployment_reason': journal.get('reason'),
+                    'recovery_reason': journal['recovery_reason'],
+                    'deployment_diagnostics': journal.get('deployment_diagnostics'),
+                    'recovery_diagnostics': journal['recovery_diagnostics'],
                     **(exc.diagnostics() if isinstance(exc, Failure) else {})}, 4
 
 

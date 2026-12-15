@@ -1,0 +1,52 @@
+x-app: &app
+  image: ${PROCUREMENT_GURU_IMAGE:-procurement-guru:local}
+  build:
+    context: .
+    args:
+      REVISION: ${PROCUREMENT_GURU_REVISION:-unknown}
+  user: "10001:10001"
+  environment:
+    PROCUREMENT_GURU_ENV_FILE: /run/config/app.env
+    PROCUREMENT_GURU_CONFIG: /run/config/settings.toml
+    PROCUREMENT_GURU_DB: /app/data/procurement.sqlite3
+  volumes:
+    - state:/app/data
+    - type: bind
+      source: ${PROCUREMENT_GURU_CONFIG_DIR:?Set an absolute protected configuration directory}
+      target: /run/config
+      read_only: true
+      bind:
+        create_host_path: false
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  init: true
+  stop_grace_period: 40s
+  mem_limit: 512m
+  cpus: 1.0
+  pids_limit: 128
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  web:
+    <<: *app
+    ports:
+      - "127.0.0.1:${PROCUREMENT_GURU_PORT:-5000}:5000"
+    restart: unless-stopped
+  nightly:
+    <<: *app
+    profiles: [jobs]
+    entrypoint: [procurement-guru]
+    command: [nightly]
+    restart: "no"
+    healthcheck:
+      disable: true
+
+volumes:
+  state:

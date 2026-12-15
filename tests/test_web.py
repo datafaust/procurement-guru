@@ -397,3 +397,34 @@ def test_scope_evidence_filters_and_indicators(workspace):
     assert client.get('/opportunities?investigation=qualified').status_code == 400
     detail = client.get('/opportunities/1')
     assert detail.status_code == 200 and b'Supporting code points:' in detail.data
+
+
+def test_health_is_versioned_and_has_no_storage_or_session_side_effects(workspace, monkeypatch):
+    from importlib.metadata import version
+    path, app = workspace
+    before = {p.name: p.read_bytes() for p in path.parent.iterdir() if p.is_file()}
+    def forbidden(*args, **kwargs):
+        raise AssertionError('Health must not access application storage or profile')
+    monkeypatch.setattr('procurement_guru.web.Database', forbidden)
+    monkeypatch.setattr('procurement_guru.web.load_profile', forbidden)
+    client = app.test_client()
+    for _ in range(2):
+        response = client.get('/healthz')
+        assert response.status_code == 200
+        assert response.json == {'status': 'ok', 'version': version('procurement-guru'),
+                                 'revision': 'unknown'}
+        assert 'Set-Cookie' not in response.headers
+    assert before == {p.name: p.read_bytes() for p in path.parent.iterdir() if p.is_file()}
+    assert client.get('/healthz', headers={'Host': 'untrusted.example'}).status_code == 400
+
+
+def test_wsgi_preserves_explicit_configuration(workspace, monkeypatch, tmp_path):
+    from procurement_guru.wsgi import application
+    path, _ = workspace
+    config = tmp_path / 'wsgi.toml'
+    config.write_text('[database]\npath=' + json.dumps(str(path)) + '\n[nyc]\nlimit=17\n')
+    monkeypatch.setenv('PROCUREMENT_GURU_CONFIG', str(config))
+    app = application()
+    assert app.extensions['operations'].config_path == str(config)
+    assert app.extensions['operations'].settings.limit == 17
+    assert app.test_client().get('/healthz').status_code == 200

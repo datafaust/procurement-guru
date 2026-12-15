@@ -1,0 +1,17 @@
+# Allowlist: no local credentials, state, exports, backups or environments.
+**
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!.python-version
+!src/
+!src/procurement_guru/
+!src/procurement_guru/*.py
+!src/procurement_guru/default_profile.toml
+!src/procurement_guru/connectors/
+!src/procurement_guru/connectors/*.py
+!src/procurement_guru/templates/
+!src/procurement_guru/templates/*.html
+!src/procurement_guru/static/
+!src/procurement_guru/static/*.css
+!src/procurement_guru/static/*.js

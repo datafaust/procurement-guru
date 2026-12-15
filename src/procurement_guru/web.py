@@ -1,6 +1,7 @@
 """Optional localhost Flask application. Background operations keep network acquisition outside requests."""
 from dataclasses import asdict
 import hmac
+from importlib.metadata import version
 import json
 import os
 from pathlib import Path
@@ -72,8 +73,16 @@ def create_app(settings: Settings | None = None, profile_path=None, *, config_pa
     def render(template, **context):
         return render_template(template, **redacted(context))
 
+    @app.get('/healthz')
+    def health():
+        # Liveness only: no SQLite, profile reload, session or acquisition work.
+        return {'status': 'ok', 'version': version('procurement-guru'),
+                'revision': os.environ.get('PROCUREMENT_GURU_REVISION', 'unknown')}
+
     @app.before_request
     def open_database():
+        if request.endpoint == 'health' or isinstance(request.routing_exception, SecurityError):
+            return
         if not database.is_file():
             abort(503, 'Database unavailable. Restore the selected file and restart.')
         try:

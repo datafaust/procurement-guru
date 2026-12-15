@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Procurement Guru releases every five minutes
+
+[Timer]
+OnCalendar=*:0/5
+AccuracySec=1s
+Unit=procurement-guru-auto-deploy.service
+
+[Install]
+WantedBy=timers.target

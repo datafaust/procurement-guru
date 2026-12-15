@@ -19,6 +19,7 @@ from procurement_guru.db import Database, REVIEW_STATES
 from procurement_guru.explorer import Explorer, parse_filters, RELEVANCE, ELIGIBILITY, SORTS, STATUS
 from procurement_guru.normalize import safe_url
 from procurement_guru.operations import Operations, Busy
+from procurement_guru.maintenance import active as maintenance_active
 from procurement_guru.profile import load_profile
 
 
@@ -98,6 +99,8 @@ def create_app(settings: Settings | None = None, profile_path=None, *, config_pa
 
     @app.before_request
     def open_database():
+        if request.method not in {'GET', 'HEAD', 'OPTIONS'} and maintenance_active():
+            abort(503, 'Deployment maintenance in progress. Retry after maintenance ends.')
         if request.endpoint == 'health' or isinstance(request.routing_exception, SecurityError):
             return
         if not database.is_file():

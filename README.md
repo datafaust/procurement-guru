@@ -1,5 +1,8 @@
 # Procurement Guru
 
+Owner-run production upgrades and safe image rollback:
+[deployment installation and operations](docs/production-deployment.md).
+
 Local-first procurement discovery for **Queens Tech Bros LLC**. The purpose is to
 help QTB find contracting opportunities worth investigating with limited business
 development time. Milestone 6 adds a conservative NYS Contract Reporter local-email

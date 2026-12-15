@@ -1,0 +1,430 @@
+"""Deployment state machine uses disposable SQLite and a deterministic host fake."""
+import importlib.util
+from pathlib import Path
+import sqlite3
+import subprocess
+
+import pytest
+
+from procurement_guru.db import Database
+from procurement_guru.maintenance import active
+
+SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/deploy-production.py'
+spec = importlib.util.spec_from_file_location('deployment', SCRIPT)
+d = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(d)
+NEW = d.REPOSITORY + '@sha256:' + 'a' * 64
+REV = '1' * 40
+
+
+def labels(revision=REV):
+    return {'org.opencontainers.image.source': 'https://github.com/datafaust/procurement-guru',
+            'org.opencontainers.image.revision': revision, d.CONTRACT_LABEL: d.CONTRACT,
+            d.MAINTENANCE_LABEL: '1'}
+
+
+class Fake:
+    trial = 'trial'
+    rehearsal = 'rehearsal'
+
+    def __init__(self, root):
+        self.state = root
+        self.gate = root / 'gate' / 'maintenance'
+        self.gate.parent.mkdir()
+        self.image = d.BASELINE_IMAGE
+        self.live_image = self.image
+        self.running = True
+        self.exists = True
+        self.active = True
+        self.enabled = 'enabled'
+        self.fail = None
+        self.calls = []
+        self.database = root / 'production.sqlite3'
+        with Database(str(self.database)) as db:
+            db.connection.execute('CREATE TABLE preservation(value TEXT)')
+            db.connection.execute("INSERT INTO preservation VALUES ('owner data')")
+            db.connection.commit()
+        self.locked = False
+        self.busy = False
+        self.ingestion = False
+        self.candidate_writes = False
+
+    def call(self, name):
+        self.calls.append(name)
+        if self.fail == name:
+            raise d.Failure(name + '_failed')
+
+    def preflight(self): self.call('preflight')
+    def current(self): return self.live_image, d.BASELINE_REVISION
+    def metadata(self, image, pull=False):
+        return labels(d.BASELINE_REVISION if image == d.BASELINE_IMAGE else REV)
+    def snapshot(self, directory): return {}
+    def configuration_matches(self, journal): self.call('configuration_matches')
+
+    def scheduler(self):
+        if self.ingestion:
+            raise d.Failure('scheduler_or_ingestion_busy', 75)
+        return {'ActiveState': 'active' if self.active else 'inactive', 'UnitFileState': self.enabled}
+
+    def inhibit(self):
+        self.call('inhibit')
+        self.active = False
+
+    def restore_scheduler(self, state):
+        self.call('restore_scheduler')
+        assert self.gate.exists()
+        assert self.enabled == state['UnitFileState']
+        self.active = state['ActiveState'] == 'active'
+
+    def maintenance(self, enabled):
+        if enabled: self.gate.touch()
+        else: self.gate.unlink(missing_ok=True)
+
+    def acquire_operations(self, image, wait):
+        self.call('acquire_operations')
+        if self.busy:
+            raise d.Failure('background_operation_busy', 75)
+        self.locked = True
+
+    def release_operations(self): self.locked = False
+
+    def stop_web(self, *, allow_absent=False):
+        self.call('stop_web')
+        assert self.locked, 'Never forcibly interrupt a background job'
+        if not self.exists and not allow_absent:
+            raise d.Failure('expected_one_web_container')
+        self.running = False
+
+    def backup(self, destination):
+        self.call('backup')
+        assert not self.running and self.locked
+        with sqlite3.connect(self.database) as source, sqlite3.connect(destination) as target:
+            source.backup(target)
+        return d.verify_backup(destination)
+
+    def rehearse(self, image, backup): self.call('rehearse')
+    def select(self, image): self.image = image
+    def trial_start(self):
+        self.call('candidate_start' if self.image == NEW else 'rollback_start')
+        assert not self.running
+        if self.candidate_writes and self.image == NEW:
+            with sqlite3.connect(self.database) as db:
+                db.execute("INSERT INTO preservation VALUES ('committed by candidate')")
+
+    def readiness(self, container, image, revision):
+        self.call(('candidate_' if image == NEW else 'rollback_') + 'readiness')
+        assert self.gate.exists()
+
+    def remove(self, name): self.call('remove_' + name)
+    def activate(self):
+        self.call('activate')
+        self.live_image = self.image
+        self.running = True
+        self.exists = True
+    def web(self): return 'web'
+
+
+@pytest.fixture
+def host(tmp_path):
+    return Fake(tmp_path)
+
+
+def deploy(host):
+    return d.Engine(host).deploy(NEW, REV, wait=1)
+
+
+def test_success_and_private_durable_journal(host):
+    result, code = deploy(host)
+    assert code == 0 and result['phase'] == 'succeeded'
+    assert host.running and host.live_image == NEW and host.active
+    assert not host.gate.exists() and not host.locked
+    journal = d.Engine(host).load()
+    assert (Path(journal['directory']) / 'journal.json').exists()
+    assert len(journal['backup_sha256']) == 64
+    assert d.Engine(host).path.stat().st_mode & 0o077 == 0
+
+
+@pytest.mark.parametrize('failure', ['candidate_start', 'candidate_readiness'])
+def test_automatic_legacy_rollback_keeps_current_database(host, failure):
+    host.fail = failure
+    host.candidate_writes = True
+    result, code = deploy(host)
+    assert code == 3 and result['phase'] == 'rolled_back'
+    assert host.live_image == d.BASELINE_IMAGE and host.running and host.active
+    with sqlite3.connect(host.database) as db:
+        values = [r[0] for r in db.execute('SELECT value FROM preservation')]
+    assert 'owner data' in values
+    if failure == 'candidate_readiness':
+        assert 'committed by candidate' in values
+    assert host.calls.index('acquire_operations') < host.calls.index('stop_web')
+    assert host.calls.index('rollback_readiness') < host.calls.index('activate')
+
+
+def test_schema_change_rejected_before_candidate_touches_production(host):
+    before = host.database.read_bytes()
+    host.fail = 'rehearse'
+    result, code = deploy(host)
+    assert result['phase'] == 'aborted' and code == 3
+    assert 'candidate_start' not in host.calls
+    assert host.database.read_bytes() == before
+
+
+def test_failed_backup_never_starts_candidate(host):
+    host.fail = 'backup'
+    result, code = deploy(host)
+    assert code == 3 and result['phase'] == 'aborted'
+    assert 'rehearse' not in host.calls and 'candidate_start' not in host.calls
+
+
+def test_busy_background_operation_is_not_interrupted(host):
+    host.busy = True
+    result, code = deploy(host)
+    assert result['phase'] == 'aborted' and code == 75
+    assert 'stop_web' not in host.calls and host.running and host.active
+
+
+def test_active_ingestion_defers_without_maintenance(host):
+    host.ingestion = True
+    with pytest.raises(d.Failure) as failure:
+        deploy(host)
+    assert failure.value.code == 75
+    assert not host.gate.exists() and 'stop_web' not in host.calls
+
+
+@pytest.mark.parametrize('enabled,active', [('enabled', True), ('enabled', False),
+    ('disabled', True), ('disabled', False), ('masked', False), ('enabled-runtime', True)])
+def test_scheduler_state_preserved(host, enabled, active):
+    host.enabled, host.active = enabled, active
+    assert deploy(host)[1] == 0
+    assert (host.enabled, host.active) == (enabled, active)
+
+
+def test_recovery_failure_keeps_gate_and_requires_explicit_recovery(host):
+    host.fail = 'candidate_readiness'
+    original = host.readiness
+    def fail_both(*args):
+        raise d.Failure('readiness_failed')
+    host.readiness = fail_both
+    result, code = deploy(host)
+    assert code == 4 and result['phase'] == 'recovery_required'
+    assert host.gate.exists() and not host.active
+    with pytest.raises(d.Failure, match='interrupted_transaction'):
+        deploy(host)
+    host.fail = None
+    host.readiness = original
+    result, code = d.Engine(host).recover(wait=1)
+    assert code == 3 and result['phase'] == 'rolled_back'
+    assert host.live_image == d.BASELINE_IMAGE
+
+
+def test_killed_transaction_is_explicitly_recovered(host, monkeypatch):
+    def kill(*args): raise SystemExit(99)
+    monkeypatch.setattr(host, 'rehearse', kill)
+    with pytest.raises(SystemExit): deploy(host)
+    assert host.gate.exists() and not host.running
+    journal = d.Engine(host).load()
+    assert journal['phase'] == 'rehearsing'
+    result, code = d.Engine(host).recover(wait=1)
+    assert result['phase'] == 'aborted' and code == 3
+    assert host.running and host.active and not host.gate.exists()
+
+
+def test_recover_interrupted_replacement_without_web_container(host, monkeypatch):
+    original = host.activate
+    def interrupted_replacement():
+        host.exists = False
+        host.running = False
+        raise SystemExit(99)
+    monkeypatch.setattr(host, 'activate', interrupted_replacement)
+    before = host.database.read_bytes()
+    with pytest.raises(SystemExit):
+        deploy(host)
+    assert not host.exists and host.gate.exists() and not host.active
+    assert d.Engine(host).load()['phase'] == 'activating'
+    monkeypatch.setattr(host, 'activate', original)
+    result, code = d.Engine(host).recover(wait=1)
+    assert code == 3 and result['phase'] == 'rolled_back'
+    assert host.exists and host.running and host.live_image == d.BASELINE_IMAGE
+    assert host.database.read_bytes() == before
+    assert 'rollback_readiness' in host.calls
+    assert host.active and not host.gate.exists() and not host.locked
+
+
+def test_stop_web_allows_only_confirmed_absence(tmp_path, monkeypatch):
+    backend = d.Docker(tmp_path)
+    monkeypatch.setattr(backend, 'compose', lambda *args, **kwargs:
+                        subprocess.CompletedProcess(args, 0, '', ''))
+    backend.stop_web(allow_absent=True)
+    with pytest.raises(d.Failure, match='expected_one_web_container'):
+        backend.stop_web()
+    def failed_listing(*args, **kwargs):
+        raise d.Failure('command_failed')
+    monkeypatch.setattr(backend, 'compose', failed_listing)
+    with pytest.raises(d.Failure, match='command_failed'):
+        backend.stop_web(allow_absent=True)
+
+
+@pytest.mark.parametrize('problem', ['multiple', 'inspection', 'volume', 'replacement', 'running'])
+def test_stop_web_rejects_unsafe_container_states(tmp_path, monkeypatch, problem):
+    backend = d.Docker(tmp_path)
+    listings = iter(['web-id', 'changed-id' if problem == 'replacement' else 'web-id'])
+    stopped = []
+    def compose(*args, **kwargs):
+        if args[0] == 'stop':
+            stopped.append(True)
+            output = ''
+        else:
+            output = 'one\ntwo' if problem == 'multiple' else next(listings)
+        return subprocess.CompletedProcess(args, 0, output, '')
+    monkeypatch.setattr(backend, 'compose', compose)
+    def inspect(*args, **kwargs):
+        if problem == 'inspection': raise d.Failure('command_failed')
+        return {'State': {'Running': problem == 'running'}, 'Mounts': [
+            {'Destination': '/app/data', 'Name': 'wrong' if problem == 'volume' else backend.volume, 'RW': True},
+            {'Destination': '/run/config', 'Source': str(tmp_path / 'config'), 'RW': False}]}
+    monkeypatch.setattr(backend, 'inspect', inspect)
+    reasons = {'multiple': 'expected_one_web_container', 'inspection': 'command_failed',
+               'volume': 'production_volume_mismatch', 'replacement': 'web_container_changed',
+               'running': 'web_not_quiescent'}
+    with pytest.raises(d.Failure, match=reasons[problem]):
+        backend.stop_web(allow_absent=True)
+    if problem in {'multiple', 'inspection', 'volume'}:
+        assert not stopped
+
+
+def test_concurrent_deployment_and_nightly_lock_rejected(tmp_path):
+    path = tmp_path / 'lock'
+    with d.host_lock(path):
+        with pytest.raises(d.Failure) as failure:
+            with d.host_lock(path): pass
+        assert failure.value.code == 75
+        with pytest.raises(d.Failure):
+            with d.host_lock(path, shared=True): pass
+    with d.host_lock(path, shared=True):
+        with d.host_lock(path, shared=True): pass
+        with pytest.raises(d.Failure):
+            with d.host_lock(path): pass
+
+
+@pytest.mark.parametrize('image', ['procurement-guru:local', d.REPOSITORY + ':main',
+    'ghcr.io/evil/procurement-guru@sha256:' + 'a'*64, NEW + '\n', NEW + ';id'])
+def test_unsafe_image_references_rejected(image):
+    with pytest.raises(d.Failure): d.identity(image, REV)
+
+
+def test_compatibility_requires_contract_not_only_schema():
+    metadata = labels()
+    metadata.pop(d.CONTRACT_LABEL)
+    with pytest.raises(d.Failure): d.compatible(NEW, REV, metadata, candidate=True)
+    with pytest.raises(d.Failure): d.compatible(NEW, '2'*40, labels())
+    d.compatible(d.BASELINE_IMAGE, d.BASELINE_REVISION, {
+        'org.opencontainers.image.source': 'https://github.com/datafaust/procurement-guru',
+        'org.opencontainers.image.revision': d.BASELINE_REVISION})
+    with pytest.raises(d.Failure):
+        d.compatible(d.BASELINE_IMAGE, d.BASELINE_REVISION, {
+            'org.opencontainers.image.source': 'https://github.com/datafaust/procurement-guru',
+            'org.opencontainers.image.revision': d.BASELINE_REVISION}, candidate=True)
+
+
+def test_unsafe_permissions_and_symlinks(tmp_path):
+    file = tmp_path / 'untrusted'
+    file.touch()
+    with pytest.raises(d.Failure): d.protected(file)
+    link = tmp_path / 'link'
+    link.symlink_to('/usr/bin/python3')
+    with pytest.raises(d.Failure): d.protected(link)
+
+
+def test_backup_verification_rejects_unsupported_or_corrupt_database(tmp_path):
+    path = tmp_path / 'backup.sqlite3'
+    path.write_bytes(b'not a database')
+    with pytest.raises(sqlite3.DatabaseError): d.verify_backup(path)
+    path.unlink()
+    with sqlite3.connect(path) as db: db.execute('PRAGMA user_version=4')
+    with pytest.raises(d.Failure, match='backup_schema'): d.verify_backup(path)
+
+
+def test_command_failure_never_exposes_secrets(tmp_path, monkeypatch):
+    backend = d.Docker(tmp_path)
+    def failed(*args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, 'API_KEY=private', 'secret-password')
+    monkeypatch.setattr(subprocess, 'run', failed)
+    with pytest.raises(d.Failure) as failure:
+        backend.docker('inspect', 'example')
+    assert str(failure.value) == 'command_failed'
+
+
+def test_gate_missing_directory_fails_closed(tmp_path, monkeypatch):
+    monkeypatch.setenv('PROCUREMENT_GURU_MAINTENANCE_FILE', str(tmp_path / 'absent' / 'maintenance'))
+    assert active()
+    gate = tmp_path / 'gate'
+    gate.mkdir()
+    monkeypatch.setenv('PROCUREMENT_GURU_MAINTENANCE_FILE', str(gate / 'maintenance'))
+    assert not active()
+    (gate / 'maintenance').touch()
+    assert active()
+
+
+@pytest.mark.parametrize('contents', [
+    'PROCUREMENT_GURU_IMAGE='+NEW+'\nPROCUREMENT_GURU_CONFIG_DIR=/tmp/evil\nPROCUREMENT_GURU_PORT=5000\n',
+    'PROCUREMENT_GURU_IMAGE='+NEW+'\nPROCUREMENT_GURU_CONFIG_DIR=CONFIG\nPROCUREMENT_GURU_PORT=0.0.0.0:5000\n',
+    'PROCUREMENT_GURU_IMAGE='+NEW+'\nCOMPOSE_FILE=evil.yaml\n',
+])
+def test_release_file_rejects_configuration_overrides(tmp_path, contents):
+    backend = d.Docker(tmp_path)
+    backend.state.mkdir()
+    (backend.state / 'release.env').write_text(contents)
+    with pytest.raises(d.Failure): backend.selected()
+
+
+def test_subprocess_timeout_is_structured_and_secret_free(tmp_path, monkeypatch):
+    def timed_out(*args, **kwargs):
+        raise subprocess.TimeoutExpired(['command', 'secret-value'], 1, stderr='private')
+    monkeypatch.setattr(subprocess, 'run', timed_out)
+    with pytest.raises(d.Failure, match='command_timeout') as failure:
+        d.Docker(tmp_path).docker('inspect', 'example')
+    assert 'private' not in str(failure.value) and 'secret' not in str(failure.value)
+
+
+def test_scheduler_restoration_failure_is_not_reported_as_success(host):
+    host.fail = 'restore_scheduler'
+    result, code = deploy(host)
+    assert code == 4 and result['phase'] == 'recovery_required'
+    assert host.gate.exists()
+    host.fail = None
+    assert d.Engine(host).recover()[0]['phase'] == 'rolled_back'
+
+
+def test_configuration_change_blocks_recovery(host):
+    def changed(journal): raise d.Failure('deployment_configuration_changed')
+    host.fail = 'candidate_start'
+    host.configuration_matches = changed
+    result, code = deploy(host)
+    assert code == 4 and result['phase'] == 'recovery_required'
+    assert host.gate.exists()
+    assert 'rollback_start' not in host.calls
+
+
+def test_first_image_without_contract_is_only_allowed_as_previous(host):
+    original = host.metadata
+    def legacy_metadata(image, pull=False):
+        value = original(image, pull)
+        if image == d.BASELINE_IMAGE:
+            value.pop(d.CONTRACT_LABEL)
+            value.pop(d.MAINTENANCE_LABEL)
+        return value
+    host.metadata = legacy_metadata
+    host.fail = 'candidate_start'
+    assert deploy(host)[0]['phase'] == 'rolled_back'
+
+
+def test_status_remains_available_during_deployment(host):
+    with d.host_lock(host.state / 'deployment.lock'):
+        assert d.Engine(host).status()['phase'] == 'idle'
+
+
+def test_invalid_cli_arguments_are_structured_and_not_echoed(capsys):
+    assert d.main(['deploy', '--image', 'secret-value']) == 2
+    output = capsys.readouterr()
+    assert 'invalid_arguments' in output.out and 'secret-value' not in output.out
+    assert not output.err

@@ -73,6 +73,27 @@ def save(client, row_id=1, **changes):
     return client.post(f'/opportunities/{row_id}', data=form)
 
 
+def test_deployment_gate_blocks_review_and_background_submission(workspace, tmp_path, monkeypatch):
+    path, app = workspace
+    gate = tmp_path / 'maintenance'
+    monkeypatch.setenv('PROCUREMENT_GURU_MAINTENANCE_FILE', str(gate))
+    client = app.test_client()
+    csrf = token(client)
+    gate.touch()
+    with Database(str(path)) as db:
+        before = dict(db.get(1))
+        operations = db.connection.execute('SELECT count(*) FROM operations').fetchone()[0]
+    assert client.post('/opportunities/1', data=dict(csrf=csrf, state='pursue')).status_code == 503
+    assert client.post('/operations', data=dict(csrf=csrf, kind='assess')).status_code == 503
+    for route in ('/healthz', '/', '/opportunities', '/shortlist', '/operations'):
+        assert client.get(route).status_code == 200
+    with Database(str(path)) as db:
+        assert dict(db.get(1)) == before
+        assert db.connection.execute('SELECT count(*) FROM operations').fetchone()[0] == operations
+    gate.unlink()
+    assert client.post('/opportunities/1', data=dict(csrf=csrf, state='pursue')).status_code == 303
+
+
 def test_startup_and_static(workspace):
     path, app = workspace
     client = app.test_client()

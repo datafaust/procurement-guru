@@ -28,9 +28,13 @@ TERMINAL = {'succeeded', 'rolled_back', 'aborted'}
 
 
 class Failure(Exception):
-    def __init__(self, reason, code=1):
+    def __init__(self, reason, code=1, *, stage=None, error_category=None):
         super().__init__(reason)
         self.reason, self.code = reason, code
+        self.stage, self.error_category = stage, error_category
+
+    def diagnostics(self):
+        return {'stage': self.stage, 'error_category': self.error_category} if self.stage else {}
 
 
 class Parser(argparse.ArgumentParser):
@@ -180,37 +184,68 @@ class Docker:
                 raise Failure('maintenance_mount_mismatch')
 
     def preflight(self):
-        for path in [Path(__file__), self.state, self.state / 'gate',
-                     self.state / 'release.env', self.root / 'config', *self.files,
-                     Path('/etc/systemd/system/procurement-guru-nightly.service.d/deployment.conf')]:
-            protected(path)
-        for path in (self.root / 'config').rglob('*'):
-            protected(path)
-        volume = self.inspect(self.volume, 'volume')
-        if volume['Driver'] != 'local' or volume.get('Options'):
-            raise Failure('nonlocal_state_volume')
-        config = json.loads(self.compose('config', '--format', 'json').stdout)
-        if config.get('name') != self.project or config['volumes']['state']['name'] != self.volume:
-            raise Failure('compose_project_or_volume_mismatch')
-        for service in ('web', 'nightly'):
-            definition = config['services'][service]
-            if definition['image'] != self.selected() or definition['user'] != '10001:10001':
-                raise Failure('compose_runtime_mismatch')
-            if definition['environment'].get('PROCUREMENT_GURU_DB') != DATABASE:
-                raise Failure('compose_database_mismatch')
-            gate = [m for m in definition['volumes'] if m['target'] == '/run/pg-deployment']
-            if (len(gate) != 1 or gate[0]['source'] != str(self.gate.parent)
-                    or not gate[0].get('read_only') or definition['environment'].get(
-                        'PROCUREMENT_GURU_MAINTENANCE_FILE') != '/run/pg-deployment/maintenance'):
-                raise Failure('maintenance_gate_not_installed')
-        ports = config['services']['web'].get('ports', [])
-        if (len(ports) != 1 or ports[0].get('host_ip') != '127.0.0.1'
-                or str(ports[0].get('published')) != '5000' or ports[0]['target'] != 5000):
-            raise Failure('unsafe_web_listener')
-        # Require the installed wrapper, rather than trusting that a named drop-in exists.
-        command = self.run(['systemctl', 'show', self.service, '-p', 'ExecStart', '--value']).stdout
-        if '/usr/local/libexec/procurement-guru-deploy nightly' not in command:
-            raise Failure('nightly_wrapper_not_installed')
+        stage = 'paths'
+        try:
+            for path in [Path(__file__), self.state, self.state / 'gate',
+                         self.state / 'release.env', self.root / 'config', *self.files,
+                         Path('/etc/systemd/system/procurement-guru-nightly.service.d/deployment.conf')]:
+                protected(path)
+            for path in (self.root / 'config').rglob('*'):
+                protected(path)
+            stage = 'volume'
+            volume = self.inspect(self.volume, 'volume')
+            if volume['Driver'] != 'local' or volume.get('Options'):
+                raise Failure('nonlocal_state_volume')
+            stage = 'compose.render'
+            config = json.loads(self.compose('--profile', 'jobs', 'config', '--format', 'json').stdout)
+            stage = 'compose.identity'
+            if config.get('name') != self.project or config['volumes']['state']['name'] != self.volume:
+                raise Failure('compose_project_or_volume_mismatch')
+            for service in ('web', 'nightly'):
+                stage = 'compose.services.' + service
+                definition = config['services'][service]
+                if definition['image'] != self.selected() or definition['user'] != '10001:10001':
+                    raise Failure('compose_runtime_mismatch')
+                if definition['environment'].get('PROCUREMENT_GURU_DB') != DATABASE:
+                    raise Failure('compose_database_mismatch')
+                gate = [m for m in definition['volumes'] if m['target'] == '/run/pg-deployment']
+                if (len(gate) != 1 or gate[0]['source'] != str(self.gate.parent)
+                        or not gate[0].get('read_only') or definition['environment'].get(
+                            'PROCUREMENT_GURU_MAINTENANCE_FILE') != '/run/pg-deployment/maintenance'):
+                    raise Failure('maintenance_gate_not_installed')
+            stage = 'compose.listener'
+            ports = config['services']['web'].get('ports', [])
+            if (len(ports) != 1 or ports[0].get('host_ip') != '127.0.0.1'
+                    or str(ports[0].get('published')) != '5000' or ports[0]['target'] != 5000):
+                raise Failure('unsafe_web_listener')
+            # Require the installed wrapper, rather than trusting that a named drop-in exists.
+            stage = 'nightly_launcher'
+            command = self.run(['systemctl', 'show', self.service, '-p', 'ExecStart', '--value']).stdout
+            if '/usr/local/libexec/procurement-guru-deploy nightly' not in command:
+                raise Failure('nightly_wrapper_not_installed')
+        except Failure as exc:
+            exc.stage = 'preflight.' + stage
+            exc.error_category = {'command_failed': 'command_failure',
+                                  'command_timeout': 'timeout'}.get(exc.reason, 'validation_failed')
+            raise
+        except (OSError, ValueError, KeyError, TypeError, IndexError, KeyboardInterrupt) as exc:
+            if isinstance(exc, KeyError):
+                category = 'missing_field'
+            elif isinstance(exc, UnicodeError):
+                category = 'invalid_encoding'
+            elif isinstance(exc, json.JSONDecodeError):
+                category = 'invalid_json'
+            elif isinstance(exc, OSError):
+                category = 'filesystem_or_process_error'
+            elif isinstance(exc, (TypeError, IndexError)):
+                category = 'invalid_structure'
+            elif isinstance(exc, KeyboardInterrupt):
+                category = 'interrupted'
+            else:
+                category = 'invalid_value'
+            # Do not include exception messages, keys, paths, config or subprocess output.
+            raise Failure('preflight_failed', 4, stage='preflight.' + stage,
+                          error_category=category) from None
 
     def selected(self):
         lines = (self.state / 'release.env').read_text().splitlines()
@@ -599,9 +634,12 @@ class Engine:
             except (Failure, OSError):
                 pass
             journal['recovery_reason'] = exc.reason if isinstance(exc, Failure) else 'recovery_interrupted'
+            if isinstance(exc, Failure):
+                journal.update(exc.diagnostics())
             self.save(journal, 'recovery_required')
             return {'phase': 'recovery_required', 'transaction': journal['id'],
-                    'reason': journal['recovery_reason']}, 4
+                    'reason': journal['recovery_reason'],
+                    **(exc.diagnostics() if isinstance(exc, Failure) else {})}, 4
 
 
 def main(argv=None):
@@ -657,7 +695,7 @@ def main(argv=None):
         print(json.dumps(result, sort_keys=True))
         return code
     except Failure as exc:
-        print(json.dumps({'phase': 'rejected', 'reason': exc.reason}))
+        print(json.dumps({'phase': 'rejected', 'reason': exc.reason, **exc.diagnostics()}))
         return exc.code
     except (OSError, ValueError, KeyError, KeyboardInterrupt):
         print(json.dumps({'phase': 'failed', 'reason': 'operator_inspection_required'}))

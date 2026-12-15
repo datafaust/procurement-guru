@@ -1,5 +1,6 @@
 """Deployment state machine uses disposable SQLite and a deterministic host fake."""
 import importlib.util
+import json
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -428,3 +429,159 @@ def test_invalid_cli_arguments_are_structured_and_not_echoed(capsys):
     output = capsys.readouterr()
     assert 'invalid_arguments' in output.out and 'secret-value' not in output.out
     assert not output.err
+
+
+@pytest.fixture
+def compose_preflight(tmp_path, monkeypatch):
+    """Real Compose rendering of repository files; no daemon or host units used."""
+    try:
+        version = subprocess.run(['/usr/bin/docker', 'compose', 'version'],
+                                 capture_output=True, timeout=10)
+    except FileNotFoundError:
+        pytest.skip('Docker Compose CLI unavailable')
+    if version.returncode:
+        pytest.skip('Docker Compose CLI unavailable')
+    backend = d.Docker(tmp_path)
+    backend.state.mkdir()
+    backend.gate.parent.mkdir()
+    (tmp_path / 'config').mkdir()
+    (tmp_path / 'config' / 'app.env').write_text('SAM_API_KEY=fixture-secret\n')
+    backend.select(d.BASELINE_IMAGE)
+    repository = SCRIPT.parents[1]
+    backend.files[0].write_text((repository / 'compose.yaml').read_text())
+    backend.files[1].write_text(json.dumps({'services': {'nightly': {'command': [
+        '--config', '/run/config/nightly-settings.toml', 'nightly',
+        '--output-dir', '/app/data/reports']}}}))
+    overlay = (repository / 'deploy/production/compose.deployment.yaml').read_text()
+    backend.files[2].write_text(overlay.replace('/srv/procurement-guru/deployment/gate',
+                                              str(backend.gate.parent)))
+    # Host ownership, existing volume inspection and systemd are separate checks.
+    # Leave the production preflight and Compose command/rendering intact.
+    monkeypatch.setattr(d, 'protected', lambda path: None)
+    def inspect(name, kind='container'):
+        assert name == backend.volume and kind == 'volume'
+        return {'Driver': 'local', 'Options': None}
+    monkeypatch.setattr(backend, 'inspect', inspect)
+    commands = []
+    def run_with_fake_systemd(args, **kwargs):
+        commands.append(list(map(str, args)))
+        if args[0] == 'systemctl':
+            return subprocess.CompletedProcess(args, 0,
+                'argv[]=/usr/local/libexec/procurement-guru-deploy nightly', '')
+        # The production launcher runs as root with HOME=/root. This fixture is
+        # unprivileged and uses an empty HOME so Docker can discover its system
+        # Compose plugin without opening root's configuration or user credentials.
+        result = subprocess.run(args, cwd=tmp_path,
+            env={'PATH': '/usr/bin:/bin', 'HOME': str(tmp_path), 'LANG': 'C.UTF-8'},
+            capture_output=True, text=True, timeout=kwargs.get('timeout', 90))
+        if result.returncode:
+            raise d.Failure('command_failed')
+        return result
+    monkeypatch.setattr(backend, 'run', run_with_fake_systemd)
+    backend.test_commands = commands
+    return backend
+
+
+def test_preflight_renders_actual_jobs_profile(compose_preflight):
+    backend = compose_preflight
+    default = json.loads(backend.compose('config', '--format', 'json').stdout)
+    assert sorted(default['services']) == ['web']
+    jobs = json.loads(backend.compose('--profile', 'jobs', 'config', '--format', 'json').stdout)
+    assert sorted(jobs['services']) == ['nightly', 'web']
+    assert jobs['services']['nightly']['command'][1] == '/run/config/nightly-settings.toml'
+    backend.preflight()
+    assert not backend.gate.exists() and not (backend.state / 'transaction.json').exists()
+    # Profile activation belongs only to the config inspection. No global flag is
+    # added to the command builder used by ps, stop, up and run.
+    backend.compose('config', '--format', 'json')
+    assert '--profile' not in backend.test_commands[-1]
+    assert all('config' in command for command in backend.test_commands if '--profile' in command)
+
+
+def test_omitted_jobs_profile_reports_safe_preflight_stage(compose_preflight):
+    backend = compose_preflight
+    compose = backend.compose
+    def omit_profile(*args, **kwargs):
+        if args[:2] == ('--profile', 'jobs'):
+            args = args[2:]
+        return compose(*args, **kwargs)
+    backend.compose = omit_profile
+    with pytest.raises(d.Failure) as failure:
+        backend.preflight()
+    assert failure.value.reason == 'preflight_failed'
+    assert failure.value.code == 4
+    assert failure.value.diagnostics() == {
+        'stage': 'preflight.compose.services.nightly', 'error_category': 'missing_field'}
+    assert 'fixture-secret' not in str(failure.value)
+
+
+@pytest.mark.parametrize('error,category', [
+    (KeyError('private-key'), 'missing_field'),
+    (OSError(13, 'secret-path'), 'filesystem_or_process_error'),
+    (json.JSONDecodeError('private-text', 'secret-document', 0), 'invalid_json'),
+    (UnicodeDecodeError('utf-8', b'private', 0, 1, 'secret'), 'invalid_encoding'),
+    (ValueError('secret-value'), 'invalid_value'),
+    (TypeError('secret-type'), 'invalid_structure'),
+    (IndexError('secret-index'), 'invalid_structure'),
+    (KeyboardInterrupt(), 'interrupted'),
+])
+def test_preflight_errors_identify_stage_without_exception_contents(tmp_path, monkeypatch, error, category):
+    monkeypatch.setattr(d, 'protected', lambda path: None)
+    backend = d.Docker(tmp_path)
+    def failed_inspection(*args, **kwargs): raise error
+    monkeypatch.setattr(backend, 'inspect', failed_inspection)
+    with pytest.raises(d.Failure) as failure:
+        backend.preflight()
+    assert failure.value.diagnostics() == {'stage': 'preflight.volume', 'error_category': category}
+    assert str(failure.value) == 'preflight_failed'
+    assert 'secret' not in json.dumps(failure.value.diagnostics())
+
+
+@pytest.mark.parametrize('reason,category,code', [
+    ('command_failed', 'command_failure', 1), ('command_timeout', 'timeout', 1),
+    ('nonlocal_state_volume', 'validation_failed', 2),
+])
+def test_preflight_domain_failures_retain_reason_and_code(tmp_path, monkeypatch, reason, category, code):
+    monkeypatch.setattr(d, 'protected', lambda path: None)
+    backend = d.Docker(tmp_path)
+    def failed_inspection(*args, **kwargs): raise d.Failure(reason, code)
+    monkeypatch.setattr(backend, 'inspect', failed_inspection)
+    with pytest.raises(d.Failure) as failure:
+        backend.preflight()
+    assert failure.value.reason == reason and failure.value.code == code
+    assert failure.value.diagnostics() == {'stage': 'preflight.volume', 'error_category': category}
+
+
+def test_cli_reports_sanitized_preflight_failure_before_transaction(tmp_path, monkeypatch, capsys):
+    backend = d.Docker(tmp_path)
+    backend.state.mkdir()
+    monkeypatch.setattr(d.os, 'geteuid', lambda: 0)
+    monkeypatch.setattr(d.os, 'umask', lambda value: 0o077)
+    monkeypatch.setattr(d, 'protected', lambda path: None)
+    monkeypatch.setattr(d, 'Docker', lambda: backend)
+    def failed_inspection(*args, **kwargs): raise KeyError('secret-key')
+    monkeypatch.setattr(backend, 'inspect', failed_inspection)
+    assert d.main(['deploy', '--image', NEW, '--revision', REV]) == 4
+    output = capsys.readouterr()
+    assert json.loads(output.out) == {'phase': 'rejected', 'reason': 'preflight_failed',
+        'stage': 'preflight.volume', 'error_category': 'missing_field'}
+    assert not output.err and 'secret-key' not in output.out
+    assert not backend.gate.exists() and not (backend.state / 'transaction.json').exists()
+
+
+def test_recovery_preserves_preflight_diagnostics(host):
+    host.fail = 'candidate_start'
+    attempts = 0
+    def preflight():
+        nonlocal attempts
+        attempts += 1
+        if attempts > 1:
+            raise d.Failure('preflight_failed', 4, stage='preflight.compose.render',
+                            error_category='invalid_json')
+    host.preflight = preflight
+    result, code = deploy(host)
+    assert code == 4 and result['phase'] == 'recovery_required'
+    assert result['stage'] == 'preflight.compose.render'
+    assert result['error_category'] == 'invalid_json'
+    assert d.Engine(host).load()['stage'] == result['stage']
+    assert host.gate.exists()

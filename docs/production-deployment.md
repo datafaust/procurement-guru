@@ -153,6 +153,15 @@ Commands emit one JSON result with allowlisted reasons, no raw subprocess output
 secrets, rendered configuration or database contents. Nightly output is suppressed;
 its detailed ingestion history remains in the existing application database.
 
+Preflight renders Compose with the `jobs` profile to validate both services; it does
+not enable that profile globally for runtime commands. Preflight failures additionally
+report `stage` (for example, `preflight.compose.services.nightly`) and an allowlisted
+`error_category` such as `missing_field`, `invalid_json`, `command_failure` or
+`validation_failed`. Raw exception messages, missing-key values, paths and subprocess
+output are omitted. Existing validation reasons and exit codes are preserved;
+unexpected preflight errors use `preflight_failed` with exit 4. Recovery retains these
+diagnostics in its result and private transaction journal if preflight fails there.
+
 | Exit | Meaning |
 |---|---|
 | 0 | Deployment succeeded; or status succeeded |

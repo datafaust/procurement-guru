@@ -52,6 +52,11 @@ class Disposable(d.Docker):
         return result
 
     def docker(self, *args, **kwargs):
+        if (self.fail_candidate and self.chosen == NEW and len(args) > 4
+                and args[0] == 'exec' and args[4] == d.READINESS_PROBE):
+            # Exercise a real HTTP error through the production probe/parser.
+            args = (*args[:4], args[4].replace('for path, label in routes:',
+                "routes = [('/__synthetic_readiness_failure__', '/opportunities')]\nfor path, label in routes:"), *args[5:])
         return super().docker(*[self.images.get(str(arg), arg) for arg in args], **kwargs)
 
     def select(self, image):
@@ -87,8 +92,7 @@ class Disposable(d.Docker):
             self.docker('exec', container, 'python', '-c',
                 "import sqlite3; d=sqlite3.connect('/app/data/procurement.sqlite3'); "
                 "d.execute(\"INSERT INTO preservation VALUES ('candidate write')\"); d.commit()")
-            raise d.Failure('injected_readiness_failure')
-        super().readiness(container, self.images[image], revision)
+        return super().readiness(container, self.images[image], revision)
 
     def rehearse(self, image, backup):
         if self.schema_change:
@@ -112,6 +116,8 @@ with sqlite3.connect('file:/app/data/procurement.sqlite3?mode=ro',uri=True) as d
     assert d.execute('PRAGMA user_version').fetchone()[0]==3
     print(json.dumps([r[0] for r in d.execute('SELECT value FROM preservation')]))
 """
+    code += '\nassert d.execute("SELECT count(*) FROM opportunities").fetchone()[0] == ' + str(backend.opportunity_count) + '\n'
+    code += 'assert tuple(d.execute("SELECT state,notes,next_action FROM reviews WHERE opportunity_id=1").fetchone()) == ("shortlisted","Synthetic reviewer decision","Read synthetic package")\n'
     values = json.loads(backend.docker('exec', backend.web(), 'python', '-c', code).stdout)
     assert values == expected
 
@@ -144,6 +150,9 @@ def missing_web_recovery(backend, expected):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--performance-only', action='store_true', help='Deployment/readiness and benchmarks only; skip injected rollback cases')
+    parser.add_argument('--opportunities', type=int, default=10000, help='Synthetic opportunities; default 10000')
+    parser.add_argument('--resources', choices=('current', 'proposed'), default='current')
     parser.add_argument('--missing-web-only', action='store_true', help='Run only the missing-container recovery regression')
     args = parser.parse_args()
     dockerfile = '''FROM procurement-guru:m6-candidate
@@ -151,13 +160,14 @@ USER root
 RUN python -c "from pathlib import Path; import procurement_guru.db as d; p=Path(d.__file__); p.write_text(p.read_text().replace('SCHEMA_VERSION = 3','SCHEMA_VERSION = 4'))"
 USER 10001:10001
 '''
-    if not args.missing_web_only:
+    if not args.missing_web_only and not args.performance_only:
         subprocess.run(['/usr/bin/docker', 'build', '-q', '-t', 'procurement-guru:m6-schema-change', '-'],
                        input=dockerfile, text=True, stdout=subprocess.DEVNULL, check=True, timeout=120)
     with tempfile.TemporaryDirectory(prefix='pg-deploy-smoke-') as temporary:
         root = Path(temporary)
         os.chmod(root, 0o755)
         backend = Disposable(root)
+        backend.opportunity_count = args.opportunities
         backend.state.mkdir()
         backend.gate.parent.mkdir(mode=0o755)
         config = root / 'config'
@@ -165,7 +175,11 @@ USER 10001:10001
         (config / 'app.env').write_text('')
         (config / 'settings.toml').write_text('[assessment]\nreport_dir="/app/data/reports"\n')
         app = {'image': '${PROCUREMENT_GURU_IMAGE}', 'user': '10001:10001',
-            'read_only': True, 'tmpfs': ['/tmp:mode=1777'], 'cap_drop': ['ALL'],
+            'read_only': True, 'tmpfs': ['/tmp:size=' + ('64m' if args.resources == 'current' else '256m') + ',mode=1777'], 'cap_drop': ['ALL'],
+            'mem_limit': '512m' if args.resources == 'current' else '1g',
+            'cpus': 1.0 if args.resources == 'current' else 2.0,
+            'pids_limit': 128, 'init': True,
+            'security_opt': ['no-new-privileges:true'], 'stop_grace_period': '40s',
             'healthcheck': {'interval': '1s', 'timeout': '5s', 'start_period': '1s', 'retries': 3},
             'environment': {'PROCUREMENT_GURU_DB': d.DATABASE,
                 'PROCUREMENT_GURU_CONFIG': '/run/config/settings.toml',
@@ -177,8 +191,13 @@ USER 10001:10001
         backend.select(d.BASELINE_IMAGE)
         try:
             backend.compose('run', '--rm', '--no-deps', '--entrypoint', 'procurement-guru', 'web', 'init-db')
+            source = Path(__file__).with_name('representative-workload.py').read_text().split("\nif __name__ == '__main__':")[0]
+            seed_code = source + '\nprint(json.dumps(seed("/app/data/procurement.sqlite3", ' + str(args.opportunities) + ')))'
+            result = backend.compose('run', '--rm', '--no-deps', '--entrypoint', 'python', 'web', '-c', seed_code, timeout=300)
+            print('Synthetic workload:', result.stdout.strip(), flush=True)
             backend.activate()
-            backend.readiness(backend.web(), d.BASELINE_IMAGE, d.BASELINE_REVISION)
+            baseline_checks = backend.readiness(backend.web(), d.BASELINE_IMAGE, d.BASELINE_REVISION)
+            print('Baseline routes:', json.dumps(baseline_checks), flush=True)
             backend.docker('exec', backend.web(), 'python', '-c',
                 "import sqlite3; d=sqlite3.connect('/app/data/procurement.sqlite3'); "
                 "d.execute('CREATE TABLE preservation(value TEXT)'); "
@@ -190,8 +209,15 @@ USER 10001:10001
             result, code = d.Engine(backend).deploy(NEW, REV, wait=2)
             assert code == 0, result
             check_data(backend, ['owner data'])
+            print('Candidate readiness:', json.dumps(d.Engine(backend).load().get('readiness')), flush=True)
+            reference = (Path(__file__).resolve().parents[1] / 'tests/fixtures/explorer_baseline.py').read_text()
+            benchmark_code = source + '\nbenchmark("/app/data/procurement.sqlite3", ' + repr(reference) + ')'
+            measured = backend.docker('exec', backend.web(), 'python', '-c', benchmark_code, timeout=180)
+            print('Resources:', args.resources, '\n' + measured.stdout, flush=True)
             assert backend.active and not backend.gate.exists()
-            print('PASS: legacy bootstrap, real backup/rehearsal, deployment and route readiness')
+            print('PASS: legacy bootstrap, real backup/rehearsal, deployment and route readiness', flush=True)
+            if args.performance_only:
+                return
             # Return to the real legacy build for a second bootstrap with failure.
             backend.select(d.BASELINE_IMAGE)
             backend.activate()
@@ -199,6 +225,10 @@ USER 10001:10001
             result, code = d.Engine(backend).deploy(NEW, REV, wait=2)
             assert code == 3 and result['phase'] == 'rolled_back', result
             check_data(backend, ['owner data', 'candidate write'])
+            diagnostic = result['deployment_diagnostics']
+            assert diagnostic['error_category'] == 'http_error' and diagnostic['http_status'] == 404
+            assert diagnostic['route'] == '/opportunities'
+            print('Injected readiness diagnostic:', json.dumps(diagnostic), flush=True)
             assert backend.active and not backend.gate.exists()
             print('PASS: automatic legacy image rollback preserves committed candidate writes')
             backend.fail_candidate = False

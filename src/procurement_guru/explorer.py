@@ -1,10 +1,12 @@
 """Server-side browsing queries; reuse the assessment engine for derived facts.
 
-SQLite functions keep dates/fingerprints in Python's existing rules, while SQL
-performs filtering, sorting, counting and pagination. No assessment is rewritten.
+Derived facts live only in this Explorer's request-local memory. SQL retains
+filtering and ordering semantics; no persisted cache or assessment is written.
 """
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
+import sqlite3
 
 from procurement_guru.assessment import classify, stale, MANUAL, DISQUALIFIED, ELIGIBLE
 from procurement_guru.awards import opportunity_value
@@ -63,16 +65,58 @@ class Explorer:
         self.db = db
         self.now = now or datetime.now(timezone.utc)
         self.profile = profile
-        db.connection.create_function('pg_view', 2, self._view)
-        obj = ','.join(f"'{k}',o.{k}" for k in FIELDS)
-        self.cte = f'''WITH records AS MATERIALIZED (
-            SELECT o.*,coalesce(r.state,'new') AS review_state,r.notes,r.next_action,
-            pg_view(json_object({obj}),a.assessment_json) AS view
-            FROM opportunities o LEFT JOIN reviews r ON r.opportunity_id=o.id
-            LEFT JOIN assessments a ON a.opportunity_id=o.id)'''
+        # Compact derived JSON only: never retain raw payloads/descriptions here.
+        self._views = {}
+        self._generation = None
+        suffix = format(id(self), 'x')
+        self._savepoint = 'explorer_' + suffix
+        self._lookup = 'pg_cached_' + suffix
+        self._has = 'pg_has_' + suffix
+        db.connection.create_function(self._lookup, 1, lambda key: self._views[key])
+        db.connection.create_function(self._has, 1, lambda key: key in self._views)
 
-    def _view(self, row_json, assessment_json):
-        return json.dumps(self.describe(json.loads(row_json), json.loads(assessment_json) if assessment_json else None))
+    @contextmanager
+    def _snapshot(self):
+        # Derivation, ID selection and page fetch must see the same database,
+        # including when ingestion/reviews commit concurrently. Nest safely in
+        # the existing export snapshot or a caller-owned transaction.
+        self.db.connection.execute('SAVEPOINT ' + self._savepoint)
+        try:
+            yield
+        finally:
+            self.db.connection.execute('RELEASE SAVEPOINT ' + self._savepoint)
+
+    def _ensure_views(self, where='', params=()):
+        connection = self.db.connection
+        generation = (connection.total_changes, connection.execute('PRAGMA data_version').fetchone()[0])
+        if generation != self._generation:
+            self._views.clear()
+            self._generation = generation
+        columns = ','.join('o.' + k for k in FIELDS)
+        # Stored predicates execute before JSON parsing and classification. On the
+        # dashboard, metrics has already populated these facts for the same request.
+        predicate = (where + ' AND ' if where else ' WHERE ') + f'NOT {self._has}(o.id)'
+        for row in connection.execute(f'''SELECT o.id,{columns},a.assessment_json,
+                coalesce(r.state,'new') AS review_state
+                FROM opportunities o LEFT JOIN reviews r ON r.opportunity_id=o.id
+                LEFT JOIN assessments a ON a.opportunity_id=o.id''' + predicate, params):
+            try:
+                assessment = json.loads(row['assessment_json']) if row['assessment_json'] else None
+                self._views[row['id']] = json.dumps(self.describe(dict(row), assessment))
+            except Exception:
+                # Preserve the former SQLite-UDF error boundary for malformed
+                # imported JSON/fields, without leaking their values into logs.
+                error = sqlite3.OperationalError('Opportunity derivation failed')
+                error.sqlite_errorcode, error.sqlite_errorname = sqlite3.SQLITE_ERROR, 'SQLITE_ERROR'
+                raise error from None
+
+    def _records(self, where=''):
+        # A small materialized relation for filtering/sorting/aggregation. Raw text
+        # is read only during derivation or when fetching the selected page/export.
+        return f'''WITH records AS MATERIALIZED (
+            SELECT o.id,o.published_at,o.due_at,o.agency,o.last_seen_at,
+                   coalesce(r.state,'new') AS review_state,{self._lookup}(o.id) AS view
+            FROM opportunities o LEFT JOIN reviews r ON r.opportunity_id=o.id{where})'''
 
     def describe(self, row, a):
         freshness = 'unassessed' if not a else 'stale' if stale(a, row, self.profile, self.now) else 'current'
@@ -89,25 +133,29 @@ class Explorer:
                 'investigation': current.get('investigation_priority')}
 
     def query(self, f, *, shortlist=False, complete=False):
-        conditions, params = [], []
-        def add(sql, *values):
-            conditions.append(sql)
-            params.extend(values)
+        with self._snapshot():
+            return self._query(f, shortlist=shortlist, complete=complete)
+
+    def _query(self, f, *, shortlist=False, complete=False):
+        conditions, params, stored, stored_params = [], [], [], []
+        def add(sql, *values, early=False):
+            (stored if early else conditions).append(sql)
+            (stored_params if early else params).extend(values)
         def view(key):
             return f"json_extract(view,'$.{key}')"
         if f['imported_after']:
-            add('substr(first_seen_at,1,10)>=?', f['imported_after'])
+            add('substr(first_seen_at,1,10)>=?', f['imported_after'], early=True)
         for key, comparison in [('published_after', '>='), ('published_before', '<=')]:
             if f[key]:
-                add(f'substr(published_at,1,10){comparison}?', f[key])
+                add(f'substr(published_at,1,10){comparison}?', f[key], early=True)
         if f['actionability']:
             add(f"{view('actionability')}=?", f['actionability'])
         if f['source']:
-            add('source=?', f['source'])
+            add('source=?', f['source'], early=True)
         if f['agency']:
-            add("instr(lower(coalesce(agency,'')),lower(?))>0", f['agency'])
+            add("instr(lower(coalesce(agency,'')),lower(?))>0", f['agency'], early=True)
         if f['search']:
-            add("instr(lower(title || ' ' || description),lower(?))>0", f['search'])
+            add("instr(lower(title || ' ' || description),lower(?))>0", f['search'], early=True)
         for key, name in [('type', 'classification'), ('relevance', 'relevance'), ('eligibility', 'eligibility'), ('freshness', 'freshness'), ('evidence', 'evidence'), ('investigation', 'investigation')]:
             if f[key]:
                 add(f'{view(name)}=?', f[key])
@@ -116,40 +164,56 @@ class Explorer:
         if f['service']:
             add("EXISTS (SELECT 1 FROM json_each(json_extract(view,'$.services')) WHERE value=?)", f['service'])
         if f['review']:
-            add('review_state=?', f['review'])
+            add("coalesce(r.state,'new')=?", f['review'], early=True)
         if shortlist:
             states = ('seek_subcontracting',) if f['selection'] == 'partner' else ('shortlisted', 'pursue')
-            add('review_state IN (' + ','.join('?' for _ in states) + ')', *states)
+            add("coalesce(r.state,'new') IN (" + ','.join('?' for _ in states) + ')', *states, early=True)
         for key, comparison in [('deadline_after', '>='), ('deadline_before', '<=')]:
             if f[key]:
-                add(f'substr(due_at,1,10){comparison}?', f[key])
+                add(f'substr(due_at,1,10){comparison}?', f[key], early=True)
         state = f['status']
         if state in ('open', 'closed', 'unknown'):
             add(f"{view('status')}=?", state)
         elif state == 'expired':
             add(f"{view('expired')}=1")
         elif state == 'missing_deadline':
-            add('due_at IS NULL')
+            add('due_at IS NULL', early=True)
         if state in ('active', 'upcoming'):
             add(f"{view('status')}='open' AND {view('actionability')}='bid'")
         if state == 'upcoming':
-            add('substr(due_at,1,10)<=?', (self.now + timedelta(days=14)).date().isoformat())
+            add('substr(due_at,1,10)<=?', (self.now + timedelta(days=14)).date().isoformat(), early=True)
+        stored_where = ' WHERE ' + ' AND '.join(stored) if stored else ''
+        self._ensure_views(stored_where, stored_params)
         where = ' WHERE ' + ' AND '.join(conditions) if conditions else ''
-        count = self.db.connection.execute(self.cte + ' SELECT count(*) FROM records' + where, params).fetchone()[0]
+        # One compact ordered ID result supplies count AND page boundaries, even
+        # for out-of-range pages and empty results. No second full derivation.
+        ids = [r[0] for r in self.db.connection.execute(
+            self._records(stored_where) + ' SELECT id FROM records' + where +
+            f' ORDER BY {SORTS[f["sort"]]}', (*stored_params, *params))]
+        count = len(ids)
         pages = max(1, (count + f['per_page'] - 1) // f['per_page'])
         page = min(f['page'], pages)
-        columns = ('*' if complete else 'id,title,agency,source,notice_url,published_at,due_at,'
-                   'due_precision,source_timezone,last_seen_at,review_state,notes,next_action,view')
-        pagination = '' if complete else ' LIMIT ? OFFSET ?'
-        arguments = params if complete else (*params, f['per_page'], (page-1)*f['per_page'])
-        rows = [dict(r) for r in self.db.connection.execute(
-            self.cte + f' SELECT {columns} FROM records' + where +
-            f' ORDER BY {SORTS[f["sort"]]}' + pagination, arguments)]
-        for row in rows:
-            row.update(json.loads(row.pop('view')))
-        return {'rows': rows, 'total': count, 'pages': pages, 'page': page}
+        selected = ids if complete else ids[(page-1)*f['per_page']:page*f['per_page']]
+        columns = ('o.*' if complete else 'o.id,o.title,o.agency,o.source,o.notice_url,o.published_at,o.due_at,'
+                   'o.due_precision,o.source_timezone,o.last_seen_at')
+        by_id = {}
+        # Bound SQLite parameters for complete exports as well as normal pages.
+        for start in range(0, len(selected), 500):
+            batch = selected[start:start+500]
+            for row in self.db.connection.execute(
+                f"SELECT {columns},coalesce(r.state,'new') AS review_state,r.notes,r.next_action "
+                'FROM opportunities o LEFT JOIN reviews r ON r.opportunity_id=o.id '
+                'WHERE o.id IN (' + ','.join('?' for _ in batch) + ')', batch):
+                item = dict(row)
+                item.update(json.loads(self._views[item['id']]))
+                by_id[item['id']] = item
+        return {'rows': [by_id[key] for key in selected], 'total': count, 'pages': pages, 'page': page}
 
     def metrics(self):
+        with self._snapshot():
+            return self._metrics()
+
+    def _metrics(self):
         expressions = {
             'Total sourced opportunities': '1',
             'Active solicitations': "json_extract(view,'$.status')='open' AND json_extract(view,'$.actionability')='bid'",
@@ -163,7 +227,8 @@ class Explorer:
             'Manually shortlisted / pursue': "review_state IN ('shortlisted','pursue')",
         }
         sql = ','.join(f'coalesce(sum(CASE WHEN {expr} THEN 1 ELSE 0 END),0) AS m{i}' for i, expr in enumerate(expressions.values()))
-        row = self.db.connection.execute(self.cte + ' SELECT ' + sql + ' FROM records').fetchone()
+        self._ensure_views()
+        row = self.db.connection.execute(self._records() + ' SELECT ' + sql + ' FROM records').fetchone()
         return dict(zip(expressions, row))
 
     def options(self):

@@ -158,8 +158,10 @@ class Docker:
     def inspect(self, name, kind='container'):
         return json.loads(self.docker(kind, 'inspect', name).stdout)[0]
 
-    def web(self):
+    def web(self, *, allow_absent=False):
         ids = self.compose('ps', '--all', '--quiet', 'web').stdout.split()
+        if not ids and allow_absent:
+            return None
         if len(ids) != 1:
             raise Failure('expected_one_web_container')
         return ids[0]
@@ -308,9 +310,18 @@ while True: time.sleep(1)
             time.sleep(.2)
         raise Failure('operation_lock_timeout', 75)
 
-    def stop_web(self):
+    def stop_web(self, *, allow_absent=False):
+        container = self.web(allow_absent=allow_absent)
+        if container is None:
+            return
+        self.validate_mounts(container)
         self.compose('stop', '--timeout', '40', 'web', timeout=60)
-        if self.inspect(self.web())['State']['Running']:
+        remaining = self.web(allow_absent=allow_absent)
+        if remaining is None:
+            return
+        if remaining != container:
+            raise Failure('web_container_changed')
+        if self.inspect(container)['State']['Running']:
             raise Failure('web_not_quiescent')
 
     def backup(self, destination):
@@ -557,7 +568,7 @@ class Engine:
                 return self.finish(journal, 'aborted'), 3
             self.b.acquire_operations(journal['old_image'], wait)
             locked = True
-            self.b.stop_web()
+            self.b.stop_web(allow_absent=True)
             self.save(journal, 'rolling_back')
             self.b.select(journal['old_image'])
             self.b.release_operations()
@@ -583,7 +594,7 @@ class Engine:
                     self.b.acquire_operations(journal['old_image'], wait)
                     locked = True
                 if locked:
-                    self.b.stop_web()
+                    self.b.stop_web(allow_absent=True)
                 self.b.release_operations()
             except (Failure, OSError):
                 pass

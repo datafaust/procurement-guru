@@ -34,6 +34,7 @@ class Fake:
         self.image = d.BASELINE_IMAGE
         self.live_image = self.image
         self.running = True
+        self.exists = True
         self.active = True
         self.enabled = 'enabled'
         self.fail = None
@@ -87,9 +88,11 @@ class Fake:
 
     def release_operations(self): self.locked = False
 
-    def stop_web(self):
+    def stop_web(self, *, allow_absent=False):
         self.call('stop_web')
         assert self.locked, 'Never forcibly interrupt a background job'
+        if not self.exists and not allow_absent:
+            raise d.Failure('expected_one_web_container')
         self.running = False
 
     def backup(self, destination):
@@ -117,6 +120,7 @@ class Fake:
         self.call('activate')
         self.live_image = self.image
         self.running = True
+        self.exists = True
     def web(self): return 'web'
 
 
@@ -223,6 +227,69 @@ def test_killed_transaction_is_explicitly_recovered(host, monkeypatch):
     result, code = d.Engine(host).recover(wait=1)
     assert result['phase'] == 'aborted' and code == 3
     assert host.running and host.active and not host.gate.exists()
+
+
+def test_recover_interrupted_replacement_without_web_container(host, monkeypatch):
+    original = host.activate
+    def interrupted_replacement():
+        host.exists = False
+        host.running = False
+        raise SystemExit(99)
+    monkeypatch.setattr(host, 'activate', interrupted_replacement)
+    before = host.database.read_bytes()
+    with pytest.raises(SystemExit):
+        deploy(host)
+    assert not host.exists and host.gate.exists() and not host.active
+    assert d.Engine(host).load()['phase'] == 'activating'
+    monkeypatch.setattr(host, 'activate', original)
+    result, code = d.Engine(host).recover(wait=1)
+    assert code == 3 and result['phase'] == 'rolled_back'
+    assert host.exists and host.running and host.live_image == d.BASELINE_IMAGE
+    assert host.database.read_bytes() == before
+    assert 'rollback_readiness' in host.calls
+    assert host.active and not host.gate.exists() and not host.locked
+
+
+def test_stop_web_allows_only_confirmed_absence(tmp_path, monkeypatch):
+    backend = d.Docker(tmp_path)
+    monkeypatch.setattr(backend, 'compose', lambda *args, **kwargs:
+                        subprocess.CompletedProcess(args, 0, '', ''))
+    backend.stop_web(allow_absent=True)
+    with pytest.raises(d.Failure, match='expected_one_web_container'):
+        backend.stop_web()
+    def failed_listing(*args, **kwargs):
+        raise d.Failure('command_failed')
+    monkeypatch.setattr(backend, 'compose', failed_listing)
+    with pytest.raises(d.Failure, match='command_failed'):
+        backend.stop_web(allow_absent=True)
+
+
+@pytest.mark.parametrize('problem', ['multiple', 'inspection', 'volume', 'replacement', 'running'])
+def test_stop_web_rejects_unsafe_container_states(tmp_path, monkeypatch, problem):
+    backend = d.Docker(tmp_path)
+    listings = iter(['web-id', 'changed-id' if problem == 'replacement' else 'web-id'])
+    stopped = []
+    def compose(*args, **kwargs):
+        if args[0] == 'stop':
+            stopped.append(True)
+            output = ''
+        else:
+            output = 'one\ntwo' if problem == 'multiple' else next(listings)
+        return subprocess.CompletedProcess(args, 0, output, '')
+    monkeypatch.setattr(backend, 'compose', compose)
+    def inspect(*args, **kwargs):
+        if problem == 'inspection': raise d.Failure('command_failed')
+        return {'State': {'Running': problem == 'running'}, 'Mounts': [
+            {'Destination': '/app/data', 'Name': 'wrong' if problem == 'volume' else backend.volume, 'RW': True},
+            {'Destination': '/run/config', 'Source': str(tmp_path / 'config'), 'RW': False}]}
+    monkeypatch.setattr(backend, 'inspect', inspect)
+    reasons = {'multiple': 'expected_one_web_container', 'inspection': 'command_failed',
+               'volume': 'production_volume_mismatch', 'replacement': 'web_container_changed',
+               'running': 'web_not_quiescent'}
+    with pytest.raises(d.Failure, match=reasons[problem]):
+        backend.stop_web(allow_absent=True)
+    if problem in {'multiple', 'inspection', 'volume'}:
+        assert not stopped
 
 
 def test_concurrent_deployment_and_nightly_lock_rejected(tmp_path):

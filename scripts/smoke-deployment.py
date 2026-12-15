@@ -5,6 +5,7 @@ Uses local builds instead of GHCR digest pulls; image admission has separate uni
 tests. Only containers/volume in a random pg-deploy-smoke-* project are removed.
 """
 import importlib.util
+import argparse
 import hashlib
 import json
 import os
@@ -115,14 +116,44 @@ with sqlite3.connect('file:/app/data/procurement.sqlite3?mode=ro',uri=True) as d
     assert values == expected
 
 
+def missing_web_recovery(backend, expected):
+    original = backend.activate
+    def interrupted_replacement():
+        backend.docker('rm', '-f', backend.web())
+        assert not backend.compose('ps', '--all', '--quiet', 'web').stdout.strip()
+        raise SystemExit(99)
+    backend.activate = interrupted_replacement
+    try:
+        try:
+            d.Engine(backend).deploy(NEW, REV, wait=2)
+        except SystemExit as exc:
+            assert exc.code == 99
+        else:
+            raise AssertionError('Expected interrupted container replacement')
+    finally:
+        backend.activate = original
+    assert d.Engine(backend).load()['phase'] == 'activating'
+    assert backend.gate.exists() and not backend.active
+    result, code = d.Engine(backend).recover(wait=2)
+    assert code == 3 and result['phase'] == 'rolled_back', result
+    backend.readiness(backend.web(), d.BASELINE_IMAGE, d.BASELINE_REVISION)
+    check_data(backend, expected)
+    assert backend.active and not backend.gate.exists()
+    print('PASS: interrupted replacement with no web recovers previous image, volume, data and scheduler')
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--missing-web-only', action='store_true', help='Run only the missing-container recovery regression')
+    args = parser.parse_args()
     dockerfile = '''FROM procurement-guru:m6-candidate
 USER root
 RUN python -c "from pathlib import Path; import procurement_guru.db as d; p=Path(d.__file__); p.write_text(p.read_text().replace('SCHEMA_VERSION = 3','SCHEMA_VERSION = 4'))"
 USER 10001:10001
 '''
-    subprocess.run(['/usr/bin/docker', 'build', '-q', '-t', 'procurement-guru:m6-schema-change', '-'],
-                   input=dockerfile, text=True, stdout=subprocess.DEVNULL, check=True, timeout=120)
+    if not args.missing_web_only:
+        subprocess.run(['/usr/bin/docker', 'build', '-q', '-t', 'procurement-guru:m6-schema-change', '-'],
+                       input=dockerfile, text=True, stdout=subprocess.DEVNULL, check=True, timeout=120)
     with tempfile.TemporaryDirectory(prefix='pg-deploy-smoke-') as temporary:
         root = Path(temporary)
         os.chmod(root, 0o755)
@@ -152,6 +183,9 @@ USER 10001:10001
                 "import sqlite3; d=sqlite3.connect('/app/data/procurement.sqlite3'); "
                 "d.execute('CREATE TABLE preservation(value TEXT)'); "
                 "d.execute(\"INSERT INTO preservation VALUES ('owner data')\"); d.commit()")
+            if args.missing_web_only:
+                missing_web_recovery(backend, ['owner data'])
+                return
             # Bootstrap from an image which does not know the maintenance gate.
             result, code = d.Engine(backend).deploy(NEW, REV, wait=2)
             assert code == 0, result
@@ -179,6 +213,8 @@ USER 10001:10001
             assert code == 3 and result['phase'] == 'rolled_back', result
             check_data(backend, ['owner data', 'candidate write'])
             print('PASS: failed candidate startup automatically rolls back to legacy image')
+            backend.fail_start = False
+            missing_web_recovery(backend, ['owner data', 'candidate write'])
         finally:
             for name in (backend.guard, backend.trial, backend.rehearsal):
                 backend.remove(name)

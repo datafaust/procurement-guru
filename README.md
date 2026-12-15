@@ -1278,3 +1278,6 @@ identified automatically.
 See [Docker deployment foundation](docs/docker-deployment.md) for locked Python 3.12
 installs, disposable Compose runs, protected configuration and CI/GHCR releases.
 Host deployment and production cutover remain separate work.
+
+Owner-approved main publications can be deployed by a five-minute systemd timer;
+see [PG-M7 installation and disable/recovery instructions](docs/automatic-deployment.md).

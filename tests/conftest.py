@@ -8,6 +8,7 @@ import pytest
 def isolated_environment(tmp_path, monkeypatch):
     for name in ('SAM_API_KEY', 'SOCRATA_APP_TOKEN', 'PROCUREMENT_GURU_DB',
                  'PROCUREMENT_GURU_CONFIG', 'PROCUREMENT_GURU_PROFILE',
+                 'PROCUREMENT_GURU_ALLOWED_HOSTS',
                  'PYTHON_DOTENV_DISABLED', 'DELAWARE_SOCRATA_APP_TOKEN',
                  'MONTGOMERY_SOCRATA_APP_TOKEN', 'PROCUREMENT_GURU_REVISION'):
         monkeypatch.delenv(name, raising=False)

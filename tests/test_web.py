@@ -3,6 +3,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import builtins
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -428,3 +429,58 @@ def test_wsgi_preserves_explicit_configuration(workspace, monkeypatch, tmp_path)
     assert app.extensions['operations'].config_path == str(config)
     assert app.extensions['operations'].settings.limit == 17
     assert app.test_client().get('/healthz').status_code == 200
+
+
+def test_additional_hosts_from_protected_env(workspace):
+    path, _ = workspace
+    Path(os.environ['PROCUREMENT_GURU_ENV_FILE']).write_text(
+        'PROCUREMENT_GURU_ALLOWED_HOSTS= Serve.Example.Test, second.example.test, ,serve.example.test\n')
+    app = create_app(Settings(db=str(path)))
+    assert app.config['TRUSTED_HOSTS'] == [
+        'localhost', '127.0.0.1', '[::1]', 'serve.example.test', 'second.example.test']
+    client = app.test_client()
+    for host in ('localhost', '127.0.0.1', 'serve.example.test', 'second.example.test'):
+        assert client.get('/healthz', headers={'Host': host}).status_code == 200
+    for host in ('evil.example', 'sub.serve.example.test', 'serve.example.test.evil.example'):
+        response = client.get('/healthz', headers={'Host': host, 'X-Forwarded-Host': 'serve.example.test'})
+        assert response.status_code == 400
+        assert b'configured allowed hostname' in response.data
+
+
+@pytest.mark.parametrize('value', ['*', '*.example.test', '.example.test', 'https://example.test',
+    'example.test:443', 'example.test/path', 'example.test@evil.test', 'bad host',
+    '-bad.test', 'bad-.test', 'bad..test', 'example.test.', 'a' * 64 + '.test',
+    'good.test,*.evil.test'])
+def test_invalid_allowed_hosts_fail_startup(workspace, monkeypatch, value):
+    monkeypatch.setenv('PROCUREMENT_GURU_ALLOWED_HOSTS', value)
+    with pytest.raises(ValueError, match='PROCUREMENT_GURU_ALLOWED_HOSTS'):
+        create_app(Settings(db=str(workspace[0])))
+
+
+def test_https_origin_through_http_proxy(workspace, monkeypatch):
+    path, _ = workspace
+    monkeypatch.setenv('PROCUREMENT_GURU_ALLOWED_HOSTS', 'serve.example.test')
+    app = create_app(Settings(db=str(path)))
+    client = app.test_client()
+    base = 'http://serve.example.test'
+    response = client.get('/opportunities/1', base_url=base)
+    csrf = re.search(rb'name="csrf" value="([^"]+)"', response.data)[1].decode()
+    form = dict(csrf=csrf, state='pursue', notes='Proxy review', next_action='Read notice')
+    for origin in ('https://evil.example', 'https://sub.serve.example.test',
+                   'https://serve.example.test:444', 'null'):
+        assert client.post('/opportunities/1', base_url=base, data=form, headers={
+            'Origin': origin, 'X-Forwarded-Host': 'evil.example',
+            'X-Forwarded-Proto': 'https'}).status_code == 400
+    for bad_token in ('', 'wrong'):
+        assert client.post('/opportunities/1', base_url=base, data={**form, 'csrf': bad_token},
+                           headers={'Origin': 'https://serve.example.test'}).status_code == 400
+    assert client.post('/opportunities/1', base_url=base, data=form,
+                       headers={'Origin': 'https://serve.example.test'}).status_code == 303
+    with Database(str(path)) as db:
+        assert db.get(1)['review_state'] == 'pursue'
+        assert db.get(1)['notes'] == 'Proxy review'
+    # Forwarded headers cannot rewrite the origin or relax scheme checks.
+    secure = 'https://serve.example.test'
+    client.get('/opportunities/1', base_url=secure)
+    assert client.post('/opportunities/1', base_url=secure, data=form, headers={
+        'Origin': base, 'X-Forwarded-Proto': 'http'}).status_code == 400

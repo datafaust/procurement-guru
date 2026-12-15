@@ -760,3 +760,36 @@ def test_successful_probe_prefix_cannot_skip_routes(tmp_path, monkeypatch):
     with pytest.raises(d.Failure) as failed:
         backend.readiness('trial', NEW, REV)
     assert failed.value.error_category == 'invalid_probe_output'
+
+
+def test_previous_utility_journal_recovers_manual_restart_without_losing_new_writes(host):
+    # Field set emitted by 3655e5d/f24244b: no readiness or diagnostic fields.
+    directory = host.state / 'transactions' / '7a46e3492f0d477daf6659963ef2cfff'
+    directory.mkdir(parents=True)
+    backup = directory / 'database.sqlite3'
+    with sqlite3.connect(host.database) as source, sqlite3.connect(backup) as target:
+        source.backup(target)
+    journal = dict(id=directory.name, image=NEW, revision=REV,
+                   old_image=d.BASELINE_IMAGE, old_revision=d.BASELINE_REVISION,
+                   scheduler={'ActiveState': 'active', 'UnitFileState': 'enabled'},
+                   touched=True, quiesced=True, directory=str(directory), configuration={},
+                   backup_sha256=d.verify_backup(backup), reason='command_failed',
+                   recovery_reason='command_failed')
+    engine = d.Engine(host)
+    engine.save(journal, 'recovery_required')
+    host.maintenance(True)
+    # Original image is already serving; later owner/nightly writes must survive.
+    with sqlite3.connect(host.database) as db:
+        db.execute("INSERT INTO preservation VALUES ('committed after manual restart')")
+    backup_bytes = backup.read_bytes()
+    result, code = engine.recover()
+    assert code == 3 and result['phase'] == 'rolled_back'
+    assert result['transaction'] == directory.name
+    assert result['deployment_reason'] == 'command_failed'
+    assert result['deployment_diagnostics'] is None
+    assert set(engine.load()['readiness']) == {'recovery_trial', 'recovery_web'}
+    assert host.running and host.live_image == d.BASELINE_IMAGE and host.active
+    assert not host.gate.exists()
+    assert backup.read_bytes() == backup_bytes
+    with sqlite3.connect(host.database) as db:
+        assert db.execute("SELECT count(*) FROM preservation WHERE value='committed after manual restart'").fetchone()[0] == 1

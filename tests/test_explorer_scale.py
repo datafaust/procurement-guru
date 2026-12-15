@@ -108,6 +108,27 @@ def test_readonly_database(population):
         connection.close()
 
 
+@pytest.mark.parametrize('fail', [False, True])
+def test_savepoint_preserves_caller_transaction(population, fail, monkeypatch):
+    with Database(str(population)) as db:
+        db.connection.execute('BEGIN')
+        db.connection.execute("UPDATE reviews SET notes='uncommitted owner edit' WHERE opportunity_id=1")
+        explorer = Explorer(db, load_profile())
+        if fail:
+            def broken(*args):
+                raise ValueError('malformed imported field')
+            monkeypatch.setattr(explorer, 'describe', broken)
+            with pytest.raises(sqlite3.OperationalError):
+                explorer.query(parse_filters({}))
+        else:
+            explorer.query(parse_filters({}))
+        assert db.connection.in_transaction
+        assert db.connection.execute('SELECT notes FROM reviews WHERE opportunity_id=1').fetchone()[0] == 'uncommitted owner edit'
+        db.connection.rollback()
+        assert db.connection.execute('SELECT notes FROM reviews WHERE opportunity_id=1').fetchone()[0] != 'uncommitted owner edit'
+        assert not db.connection.in_transaction
+
+
 def test_concurrent_commit_cannot_split_derivation_and_page(tmp_path, monkeypatch):
     from procurement_guru.normalize import normalize_record
     path = tmp_path / 'concurrent.sqlite3'

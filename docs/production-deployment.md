@@ -204,6 +204,79 @@ After a completed release, selecting an older contract-compatible release throug
 `deploy` is a new owner-authorized deployment. The legacy baseline exception is
 reserved for automatic/interrupted recovery to its recorded previous image.
 
+### Existing manually restarted transaction — owner recovery runbook
+
+For transaction `7a46e3492f0d477daf6659963ef2cfff`, the reported manual restart
+does not complete the journal. No production state has been inspected by the
+release reviewer. The supported reconciliation is the updated utility's `recover`
+command, using the recorded previous image and **current database**, followed by
+verification of a terminal journal. Do this before attempting another deployment.
+The journal format from 3655e5d/f24244b is supported; missing readiness/diagnostic
+fields are optional and are populated during recovery. Historical failure reasons
+remain historical evidence, even after a successful recovery.
+
+1. Privately record `status`, the current journal's ID/phase, recorded previous
+   image/revision, scheduler state and configuration hashes. Confirm the ID above,
+   a nonterminal phase, and the expected original running image. Preserve the
+   marker, current journal, transaction directory and verified original backup.
+   Do not publish configuration snapshots or raw journal contents.
+2. Verify the actual scheduler state before changing it: inspect
+   `systemctl cat procurement-guru-nightly.service` and `systemctl show` for its
+   `ExecStart`/`ActiveState`, and the timer's `ActiveState`/`UnitFileState`.
+   Inspect whether `deployment.conf` is active or was renamed/removed to restore
+   the original launcher. Record these observations privately. Stop only
+   `procurement-guru-nightly.timer`; let any running nightly service and
+   `pg-production-nightly-job` container finish. Prevent manual service starts
+   during recovery. Do not stop the service or forcibly remove its job container.
+3. Replace only `scripts/deploy-production.py` at
+   `/usr/local/libexec/procurement-guru-deploy` (regular root-owned file, 0755).
+   If the drop-in was disabled, restore the unchanged
+   `deploy/production/nightly-deployment.conf` at
+   `/etc/systemd/system/procurement-guru-nightly.service.d/deployment.conf`
+   (root-owned, 0644), preserving its protected ancestors. Remove any duplicate
+   local disabling override only after owner inspection. Run
+   `sudo systemctl daemon-reload` and verify the effective condition and
+   `/usr/local/libexec/procurement-guru-deploy nightly` ExecStart. Do not start
+   the nightly service as a test. A missing launcher causes recovery preflight
+   to fail; recovery failure handling can drain and stop web, so resolve this
+   prerequisite first.
+4. Keep installed `compose.yaml`, `compose.override.yaml`,
+   `deployment/compose.deployment.yaml`, configuration, and resource limits
+   unchanged. Compare them privately against journal hashes. Keep both recorded
+   images locally available with matching identities/contract labels. The updated
+   utility checks the candidate metadata too when `touched` is true. Reconcile
+   any changed timer enablement with the recorded state through explicit owner
+   investigation; the utility does not enable/disable/unmask units. Do not edit
+   journal hashes or scheduler fields to bypass checks.
+5. Arrange a maintenance window with no manual writers or configuration edits.
+   Preserve a separate, consistent backup of **current** state under writer
+   exclusion using SQLite's backup API or an equivalent WAL-safe procedure if
+   additional recovery protection is needed. A plain copy of a live SQLite file
+   is insufficient. Retain the original verified backup as evidence; neither
+   backup is restored by this procedure.
+6. Run `sudo /usr/local/libexec/procurement-guru-deploy recover`. It takes the host
+   lock, reinstates the gate, stops the timer, obtains the existing operation
+   lock, drains web, selects the recorded previous image, validates it in an
+   unpublished trial against current data, activates it and repeats readiness.
+   It then restores the journal's recorded timer state and clears maintenance.
+   This may restart the original image even though it is already serving.
+7. Expect exit **3**, `phase=rolled_back` when `touched=true` (or `aborted` for
+   an untouched transaction), and the same transaction ID. Check `status` for
+   that terminal phase and maintenance false. Privately verify image/revision,
+   application health/read routes, important post-restart writes, and timer
+   active/enabled state against the recorded journal. Verify the deployment-aware
+   launcher remains effective. Timer restoration can skip a persistent catch-up
+   under the gate; arrange any ingestion catch-up separately. Retain the completed
+   journal and backups. Exit **4** / `recovery_required` is a stop for investigation;
+   retain all evidence and use sanitized diagnostics. Do not remove the marker or
+   journal, restore the old backup, or attempt a new deployment to clear it.
+
+The application correction is delivered later through an approved immutable image,
+not by copying Python modules onto production. No Compose/resource replacement is
+required for this corrective release. The optional web resource example is not
+part of installation. Recovery of the old transaction does not require deploying
+the corrected application first.
+
 Backups have no automatic pruning. The owner must monitor free space and establish
 a protected retention/off-host backup policy. These local transaction backups do
 not protect against host/disk loss. The root-only current journal and private

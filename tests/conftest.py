@@ -12,6 +12,7 @@ def isolated_environment(tmp_path, monkeypatch):
                  'PYTHON_DOTENV_DISABLED', 'DELAWARE_SOCRATA_APP_TOKEN',
                  'MONTGOMERY_SOCRATA_APP_TOKEN', 'PROCUREMENT_GURU_REVISION'):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv('PROCUREMENT_GURU_MAINTENANCE_FILE', raising=False)
     path = tmp_path / 'test.env'
     path.write_text('')
     monkeypatch.setenv('PROCUREMENT_GURU_ENV_FILE', str(path))

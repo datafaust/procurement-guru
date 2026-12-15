@@ -9,7 +9,9 @@ RUN uv sync --locked --extra web --no-dev --no-editable --no-cache
 FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 ARG REVISION=unknown
 LABEL org.opencontainers.image.source="https://github.com/datafaust/procurement-guru" \
-      org.opencontainers.image.revision="${REVISION}"
+      org.opencontainers.image.revision="${REVISION}" \
+      com.queenstechbros.procurement-guru.state-contract="schema3-standard-v1" \
+      com.queenstechbros.procurement-guru.maintenance="1"
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \

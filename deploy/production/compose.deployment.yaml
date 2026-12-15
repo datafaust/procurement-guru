@@ -1,0 +1,22 @@
+# Owner installs at /srv/procurement-guru/deployment/compose.deployment.yaml.
+services:
+  web:
+    environment:
+      PROCUREMENT_GURU_MAINTENANCE_FILE: /run/pg-deployment/maintenance
+    volumes:
+      - type: bind
+        source: /srv/procurement-guru/deployment/gate
+        target: /run/pg-deployment
+        read_only: true
+        bind:
+          create_host_path: false
+  nightly:
+    environment:
+      PROCUREMENT_GURU_MAINTENANCE_FILE: /run/pg-deployment/maintenance
+    volumes:
+      - type: bind
+        source: /srv/procurement-guru/deployment/gate
+        target: /run/pg-deployment
+        read_only: true
+        bind:
+          create_host_path: false

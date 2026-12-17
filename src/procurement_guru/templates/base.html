@@ -15,5 +15,6 @@
 {% for message in get_flashed_messages() %}<div class="notice success" role="status">{{ message }}</div>{% endfor %}
 {% block content %}{% endblock %}
 {% for notice in source_notices %}<details class="panel"><summary>Source attribution and terms — {{ notice.name }}</summary><p>{{ notice.text }}</p></details>{% endfor %}</main>
-<footer>Local, single-user procurement intelligence · Technical relevance is not a comprehensive bid/no-bid score. Verify source terms and availability.</footer>
+<footer>Local, single-user procurement intelligence · Technical relevance is not a comprehensive bid/no-bid score. Verify source terms and availability.
+<small>Revision: <code>{{ revision }}</code>{% if revision == 'unknown' %} (unknown/development build){% endif %}</small></footer>
 </body></html>

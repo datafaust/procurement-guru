@@ -113,6 +113,34 @@ def test_startup_and_static(workspace):
         create_app(Settings(db=str(path)))
 
 
+@pytest.mark.parametrize('revision', [None, '', '   ', 'unknown', 'fb63895a1234567890abcdef1234567890abcdef12'])
+def test_footer_revision_across_pages(workspace, monkeypatch, revision):
+    _, app = workspace
+    if revision is not None:
+        monkeypatch.setenv('PROCUREMENT_GURU_REVISION', revision)
+    expected = (revision or '').strip() or 'unknown'
+    client = app.test_client()
+    for route in ('/', '/opportunities', '/opportunities/1', '/shortlist',
+                  '/subcontracting-leads', '/sources', '/operations', '/reports'):
+        response = client.get(route)
+        assert response.status_code == 200
+        footer = re.search(r'<footer>(.*?)</footer>', response.get_data(as_text=True), re.S)[1]
+        assert f'Revision: <code>{expected}</code>' in footer
+        assert ('(unknown/development build)' in footer) == (expected == 'unknown')
+        assert 'Local, single-user procurement intelligence' in footer
+        assert 'Verify source terms and availability.' in footer
+    if revision:
+        assert client.get('/healthz').json['revision'] == revision
+
+
+def test_footer_revision_is_escaped(workspace, monkeypatch):
+    _, app = workspace
+    monkeypatch.setenv('PROCUREMENT_GURU_REVISION', '<script>alert(1)</script>')
+    response = app.test_client().get('/')
+    assert b'Revision: <code>&lt;script&gt;alert(1)&lt;/script&gt;</code>' in response.data
+    assert b'<script>alert(1)</script>' not in response.data
+
+
 def test_dashboard_metrics(workspace):
     path, app = workspace
     with Database(str(path)) as db:

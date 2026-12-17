@@ -152,6 +152,7 @@ def create_app(settings: Settings | None = None, profile_path=None, *, config_pa
         return dict(operation_defaults={name: operations.defaults(name) for name in LIVE_SOURCES},
                     live_sources=LIVE_SOURCES, source_notices=[{'name':d.name, 'text':d.attribution} for d in SOCRATA_DATASETS.values() if d.attribution],
                     database=redacted(str(database)), review_states=REVIEW_STATES,
+                    revision=os.environ.get('PROCUREMENT_GURU_REVISION', '').strip() or 'unknown',
                     csrf=session.get('csrf', ''), relevance_options=RELEVANCE,
                     eligibility_options=ELIGIBILITY, sorts=list(SORTS), statuses=STATUS)
 
